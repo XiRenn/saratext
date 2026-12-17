@@ -608,7 +608,6 @@
     const next = Preview.setMode(mode);
 
     if (next === 'rich') {
-      if (Search.isOpen()) Search.close();
       if (doc) {
         const live = wasRich ? doc.text : Editor.getText();
         Docs.setText(doc.id, live);
@@ -642,6 +641,9 @@
 
     updateStatus();
     MenuBar.refresh();
+    // The find bar stays open across a mode switch; its matches belong to
+    // the previous view's coordinates, so re-scan against the new one.
+    if (Search.isOpen()) Search.recompute({ fromCaret: true });
     return next;
   }
 
@@ -873,6 +875,7 @@
       updateTitle();
       renderTabs();
       updateStatus();
+      if (Search.isOpen()) Search.refresh();
     }, 140);
   }
 
@@ -1142,6 +1145,7 @@
         '  Ctrl+K            Link                Ctrl+Alt+0    Paragraph',
         '  Ctrl+Alt+1/2/3    Heading 1 / 2 / 3',
         '  Ctrl+L / E / R / J  Align left / center / right / justify',
+        '  Ctrl+F / Ctrl+H   Find / Replace (works on the paper page too)',
         '  Tab / Shift+Tab   Nest / un-nest list, next table cell',
         '',
         'MOUSE',
@@ -1449,13 +1453,13 @@
 
     /* -- Search ----------------------------------------------------- */
     C.register({ id: 'search.find', label: 'Find…', accel: 'ctrl+f', category: 'Search',
-      run: () => { if (isRichMode()) applyView('edit'); Search.openFind(); } });
+      run: () => Search.openFind() });
     C.register({ id: 'search.replace', label: 'Replace…', accel: 'ctrl+h', category: 'Search',
-      run: () => { if (isRichMode()) applyView('edit'); Search.openReplace(); } });
+      run: () => Search.openReplace() });
     C.register({ id: 'search.next', label: 'Find Next', accel: 'f3', category: 'Search',
-      run: () => { if (isRichMode()) applyView('edit'); if (Search.isOpen()) Search.next(); else Search.openFind(); } });
+      run: () => { if (Search.isOpen()) Search.next(); else Search.openFind(); } });
     C.register({ id: 'search.prev', label: 'Find Previous', accel: 'shift+f3', category: 'Search',
-      run: () => { if (isRichMode()) applyView('edit'); if (Search.isOpen()) Search.prev(); else Search.openFind(); } });
+      run: () => { if (Search.isOpen()) Search.prev(); else Search.openFind(); } });
     C.register({ id: 'search.goToLine', label: 'Go to Line…', accel: 'ctrl+g', category: 'Search',
       enabled: sourceMode, run: cmdGoToLine });
 
@@ -1890,6 +1894,8 @@
       replaceAll: els.replaceAll,
       close: els.findClose,
     }, {
+      // Find / replace drives whichever view owns the buffer.
+      engine: () => (isRichMode() && Rich.isShown() ? Rich.search : null),
       onStatus: ({ replaced }) => {
         if (replaced !== undefined) toast(`Replaced ${replaced} occurrence(s)`, 'ok', 1800);
       },

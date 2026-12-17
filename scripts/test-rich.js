@@ -46,7 +46,9 @@
  *   14b. Save as Word (.docx) hands main a base64 OOXML package that unzips
  *        cleanly and carries the current buffer (rich-mode edits included),
  *    15. the status bar reports words in rich mode,
- *    16. Find from rich mode routes back to source mode,
+ *    16. find & replace works on the paper page: matches map back to the
+ *        document, highlights follow navigation, replace one/all undo in a
+ *        single step, and an open find bar re-scans across a mode switch,
  *    17. the document font scope applies to the paper typography,
  *    18. registry / menu / context-menu wiring, including source-only
  *        commands being disabled in rich mode,
@@ -374,6 +376,30 @@ const line = (label, ok, detail = '') =>
     for (let i = 0; i < docxBytes.length; i += 0x8000) {
       docxBin += String.fromCharCode.apply(null, docxBytes.subarray(i, i + 0x8000));
     }
+    // In-document search: a flat projection mapped back to doc positions.
+    const sDoc = S.parseMarkdown(${JSON.stringify(MD)});
+    const sFind = (q, opts) => S.findDocMatches(sDoc, q, opts || {});
+    const sOne = sFind('one');
+    const sCrossMarks = sFind('with bold');
+    const sRegex = sFind('(one|two)', { regex: true });
+    const hbDoc = S.parseMarkdown('line one  \\nline two');
+    const search = {
+      oneCount: sOne.length,
+      oneText: sOne.map((m) => sDoc.textBetween(m.start, m.end)).join('|'),
+      crossBlock: sFind('SaraText\\nIntro').length,
+      crossMarks: sCrossMarks.length === 1
+        && sDoc.textBetween(sCrossMarks[0].start, sCrossMarks[0].end) === 'with bold',
+      caseInsensitive: sFind('sara').length,
+      caseSensitive: sFind('sara', { matchCase: true }).length,
+      wordPlain: sFind('on').length,
+      wordOnly: sFind('on', { wholeWord: true }).length,
+      regexCount: sRegex.length,
+      regexGroups: sRegex.map((m) => (m.groups || []).join('')).join(','),
+      code: sFind('const a = 1;').length,
+      image: sFind('alt text').length,
+      hardBreak: S.findDocMatches(hbDoc, 'one line', {}).length,
+      hardBreakTail: S.findDocMatches(hbDoc, 'two', {}).length,
+    };
     return {
       stable: s1 === s2,
       canonical: s1 === ${JSON.stringify(MD)},
@@ -403,6 +429,7 @@ const line = (label, ok, detail = '') =>
         previewTable: prevThs.join(),
       },
       docxB64: btoa(docxBin),
+      search,
     };
   })()`);
 
@@ -425,6 +452,16 @@ const line = (label, ok, detail = '') =>
     && al.printStyled && al.previewP === 'center' && al.previewH === 'right'
     && al.previewFenceHidden && al.previewTable === 'left,center,right',
     `directives round-trip, fence literal, table=${al.tAligns.join('/')}, preview=${al.previewP}/${al.previewH}, print styled`);
+
+  const sr = codec.search;
+  line('search-index', sr.oneCount === 2 && sr.oneText === 'one|one'
+    && sr.crossBlock === 0 && sr.crossMarks
+    && sr.caseInsensitive === 1 && sr.caseSensitive === 0
+    && sr.wordPlain > 1 && sr.wordOnly === 0
+    && sr.regexCount === 3 && sr.regexGroups === 'one,two,one'
+    && sr.code === 1 && sr.image === 0
+    && sr.hardBreak === 0 && sr.hardBreakTail === 1,
+    `${sr.oneCount} "one" mapped to doc positions, blocks/marks/options respected, image+hard-break inert`);
 
   /* ---- .docx codec: unzip the package and inspect the XML parts ---- */
 
@@ -841,20 +878,144 @@ const line = (label, ok, detail = '') =>
   line('docx-save', uiDocxOk, uiDocxDetail);
 
   /* ================================================================ *
-   * 16. Find from rich mode routes to source
+   * 16. Find & replace on the paper page
    * ================================================================ */
 
   await ev(`Commands.run('search.find')`);
-  await sleep(300);
-  const routed = await ev(`(() => {
-    const m = window.__mode();
-    return { mode: m.mode, view: m.view, findbar: !document.getElementById('findbar').hidden, text: m.textarea };
-  })()`);
-  await ev(`Commands.run('search.close')`);
+  await sleep(260);
 
-  line('find-route', routed.mode === 'edit' && routed.view === 'edit' && routed.findbar
-    && routed.text.includes('Intro (edited)') && routed.text.includes('**bold**'),
-    `Ctrl+F routed to source (mode=${routed.mode}), textarea carries the rich edits`);
+  const findOpen = await ev(`(() => {
+    const m = window.__mode();
+    const input = document.getElementById('findInput');
+    input.value = 'Intro';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return {
+      mode: m.mode, view: m.view,
+      findbar: !document.getElementById('findbar').hidden,
+      focused: document.activeElement === input,
+      count: document.getElementById('findCount').textContent,
+      marks: document.querySelectorAll('.richDoc .rich-match').length,
+      current: document.querySelectorAll('.richDoc .rich-match--current').length,
+    };
+  })()`);
+  await sleep(200);
+
+  line('find-rich', findOpen.mode === 'rich' && findOpen.view === 'rich' && findOpen.findbar
+    && findOpen.focused && findOpen.count === '1 / 1'
+    && findOpen.marks === 1 && findOpen.current === 1,
+    `stayed in rich mode, findbar focused, count "${findOpen.count}", ${findOpen.marks} decoration(s)`);
+
+  const findNav = await ev(`(() => {
+    const input = document.getElementById('findInput');
+    input.value = 'o';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const count0 = document.getElementById('findCount').textContent;
+    const total = Rich.controller.search('o', {}).length;
+    const marks = document.querySelectorAll('.richDoc .rich-match').length;
+    document.getElementById('findNext').click();
+    const countNext = document.getElementById('findCount').textContent;
+    const sel = Rich.controller.view.state.selection;
+    const selText = Rich.controller.view.state.doc.textBetween(sel.from, sel.to);
+    const curNext = document.querySelectorAll('.richDoc .rich-match--current').length;
+    document.getElementById('findPrev').click();
+    const countBack = document.getElementById('findCount').textContent;
+    return { count0, total, marks, countNext, selText, curNext, countBack };
+  })()`);
+  await sleep(200);
+
+  const nav0 = Number((findNav.count0.match(/^(\d+)/) || [])[1]);
+  const navNext = Number((findNav.countNext.match(/^(\d+)/) || [])[1]);
+  line('find-nav', findNav.total > 3 && findNav.marks === findNav.total
+    && findNav.count0 === nav0 + ' / ' + findNav.total
+    && navNext === (nav0 % findNav.total) + 1
+    && findNav.countBack === findNav.count0
+    && findNav.selText === 'o' && findNav.curNext === 1,
+    `${findNav.total} highlights, next ${findNav.count0} -> ${findNav.countNext}, prev back to ${findNav.countBack}, selection="${findNav.selText}"`);
+
+  await ev(`(async () => {
+    Commands.run('search.replace');
+    await new Promise((r) => setTimeout(r, 160));
+    const find = document.getElementById('findInput');
+    const rep = document.getElementById('replaceInput');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const setQuery = (q) => {
+      find.value = q;
+      find.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const snap = () => ({
+      md: Rich.getMarkdown(),
+      count: document.getElementById('findCount').textContent,
+      marks: document.querySelectorAll('.richDoc .rich-match').length,
+    });
+    const out = { replaceOpen: !document.getElementById('replaceGroup').hidden };
+
+    setQuery('Intro');
+    rep.value = 'Opening';
+    document.getElementById('replaceOne').click();
+    await sleep(260);
+    out.one = snap();
+    Commands.run('edit.undo');
+    await sleep(240);
+    out.oneUndo = Rich.getMarkdown();
+
+    setQuery('second');
+    rep.value = '2nd';
+    document.getElementById('replaceAll').click();
+    await sleep(260);
+    out.all = snap();
+    Commands.run('edit.undo');
+    await sleep(240);
+    out.allUndo = Rich.getMarkdown();
+    window.__replace = out;
+    return true;
+  })()`);
+
+  const rep = await ev(`window.__replace`);
+  line('replace-rich', rep.replaceOpen
+    && rep.one.md.includes('Opening (edited)') && !rep.one.md.includes('Intro (edited)')
+    && rep.one.count === 'No results' && rep.one.marks === 0
+    && rep.oneUndo.includes('Intro (edited)') && !rep.oneUndo.includes('Opening (edited)')
+    && rep.all.md.includes('2nd') && !rep.all.md.includes('second')
+    && rep.all.count === 'No results' && rep.all.marks === 0
+    && rep.allUndo.includes('second') && !rep.allUndo.includes('2nd'),
+    `replace one -> "Opening (edited)", undo restores; replace all "second" -> "2nd", undo restores (${rep.all.md.length} chars)`);
+
+  const switchBack = await ev(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Search.close();
+    const closed = {
+      hidden: document.getElementById('findbar').hidden,
+      marks: document.querySelectorAll('.richDoc .rich-match').length,
+    };
+    Commands.run('search.find');
+    const input = document.getElementById('findInput');
+    input.value = 'SaraText';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const richCount = document.getElementById('findCount').textContent;
+    Commands.run('view.toggleRich');          // rich -> source with the bar open
+    await sleep(200);
+    const m = window.__mode();
+    const srcMarks = document.querySelectorAll('#highlightLayer mark').length;
+    const srcCur = document.querySelectorAll('#highlightLayer mark.hl-cur').length;
+    const srcCount = document.getElementById('findCount').textContent;
+    Search.close();
+    await sleep(120);
+    return {
+      closed, richCount, srcMarks, srcCur, srcCount,
+      mode: m.mode, view: m.view,
+      findbar: !document.getElementById('findbar').hidden,
+      srcMarksAfter: document.querySelectorAll('#highlightLayer mark').length,
+      text: m.textarea,
+    };
+  })()`);
+
+  line('find-switch', switchBack.closed.hidden && switchBack.closed.marks === 0
+    && switchBack.richCount === '1 / 1'
+    && switchBack.mode === 'edit' && switchBack.view === 'edit'
+    && switchBack.srcCount === '1 / 1' && switchBack.srcMarks === 1 && switchBack.srcCur === 1
+    && !switchBack.findbar && switchBack.srcMarksAfter === 0
+    && switchBack.text.includes('Intro (edited)') && switchBack.text.includes('**bold**'),
+    `bar stayed open across rich->source (${switchBack.srcCount}, ${switchBack.srcMarks} mark), closing cleared highlights`);
 
   /* ================================================================ *
    * 5. Back in source: VS Code features still work

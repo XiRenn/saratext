@@ -51,7 +51,9 @@ markdown buffer — entering it parses the markdown, every edit serializes back
 to canonical markdown, and leaving it refreshes the textarea. Source mode is
 untouched, so the gutter, line numbers, find/replace and line operations keep
 working exactly as before. The Font dialog gains a **Document font** scope for
-the paper typography. `Ctrl+Shift+P` prints or exports the formatted document
+the paper typography. `Ctrl+F` / `Ctrl+H` find and replace directly on the paper
+page (matches never cross a block, hard break or image, and Replace All is one
+undo step). `Ctrl+Shift+P` prints or exports the formatted document
 to PDF (always light paper, independent of the app theme), and `Ctrl+Shift+W`
 saves it as a real Word `.docx` file: headings become Word Heading styles (the
 navigation pane works), lists and task lists become Word lists, tables keep
@@ -70,7 +72,9 @@ Images are not resolved yet and render as labelled placeholders — see
 
 **Find & Replace** — Match case, whole word and regex modes, live match count,
 amber highlighting of every match with the active one emphasized, Replace and
-Replace All, `F3` / `Shift+F3` navigation.
+Replace All, `F3` / `Shift+F3` navigation. The same bar drives both views: on
+the source textarea it paints the highlight layer, on the rich paper page it
+paints ProseMirror decorations, and it stays open across a mode switch.
 
 **Command palette** — `Ctrl+Space` fuzzy-searches every command in the app and
 doubles as a quick-open for recent files.
@@ -154,12 +158,14 @@ all scoped to the current selection.
 | `Ctrl+L` / `E` / `R` / `J` | Align left / center / right / justify (paragraph, heading, or table column) |
 | `Tab` / `Shift+Tab` | Nest / un-nest list item, next table cell, indent code |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo through the rich history |
+| `Ctrl+F` / `Ctrl+H` | Find / replace on the paper page (`F3` / `Shift+F3` navigate) |
 | `Ctrl+Click` a link | Open it (web links go to the browser) |
 
 Formatting commands also live in the **Format** menu, the command palette, the
 ribbon, and the right-click menu on the rich page. Source-only commands (line
-operations, go-to-line, text transforms) are greyed out in rich mode; Find from
-rich mode switches to source first.
+operations, go-to-line, text transforms) are greyed out in rich mode. Find &
+replace works in whichever view owns the buffer — the find bar never switches
+modes, and if it is open while you switch views it re-scans the new one.
 
 ### System
 | Shortcut | Action |
@@ -184,6 +190,7 @@ rich-src/                Rich-text engine source (bundled, not loaded directly)
   print.js               formatted HTML page for PDF export
   docx.js                markdown -> OOXML package (document.xml, styles, numbering, rels)
   zip.js                 minimal stored-ZIP writer for the .docx package (CRC-32, no deps)
+  search.js              in-document search: flat projection -> doc positions, highlight plugin
   index.js               createEditor() + public SaraRich surface
 src/
   index.html             App shell and markup
@@ -197,7 +204,7 @@ src/
     store.js             Preferences (localStorage) + drafts & session (IPC)
     editor.js            Textarea engine: gutter, highlight layer, line ops
     tabs.js              Document / tab model
-    search.js            Find & replace
+    search.js            Find & replace (drives the textarea or the rich view)
     palette.js           Command palette (fuzzy search)
     menubar.js           Custom menu bar
     contextmenu.js       Right-click menus (per-region item lists)
@@ -218,7 +225,7 @@ scripts/
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, PDF + .docx export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, find/replace, PDF + .docx export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -290,6 +297,18 @@ through, images export as their placeholder label, and only `safeHref`-approved
 links become hyperlink relationships — a `javascript:` link exports as plain
 text. The export never changes the open document: the markdown buffer stays the
 source of truth, so a `.docx` is a snapshot, not a new tab.
+
+**Find & replace is view-agnostic.** The find bar owns the UI and the current
+match; match discovery, highlighting, selection and replacement go through a
+small engine adapter — the textarea by default, or the rich engine while the
+paper page is shown. ProseMirror keeps text in separate nodes, so the rich
+engine builds a flat projection of the document with a map back to document
+positions, marking block boundaries, hard breaks and image placeholders as
+unmatchable separators (a match never spans two paragraphs). Highlights are
+inline decorations owned by a plugin, never document edits, so opening the bar
+never dirties the buffer; the plugin also re-scans on document changes so
+highlights stay glued to the text. Replace All applies every replacement in one
+transaction, which makes it a single undo step in the rich history.
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a
@@ -459,7 +478,7 @@ npm run test:menu          # menu bar: every dropdown, every item, layering, key
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
 npm run test:preview       # markdown rendering, layout modes, link routing
-npm run test:rich          # rich mode: round-trip codec, alignment, editing, save, PDF + .docx payloads
+npm run test:rich          # rich mode: round-trip codec, alignment, editing, find/replace, save, PDF + .docx payloads
 ```
 
 The suites are self-contained: the browser ones start their own copy of

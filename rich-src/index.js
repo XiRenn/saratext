@@ -21,7 +21,29 @@ import { parseMarkdown } from './parse.js';
 import { serializeMarkdown } from './serialize.js';
 import { toPrintHTML } from './print.js';
 import { toDocx } from './docx.js';
+import { searchPlugin, searchKey, findDocMatches, buildSearchIndex } from './search.js';
 import { richCommands, editorKeymap, setLink, toggleTaskAt, findAncestor } from './commands.js';
+
+/**
+ * Replace [from, to) with plain text. A newline inside a normal text block
+ * becomes a hard break (so a multi-line replacement stays inside its
+ * paragraph instead of injecting a raw "\n" into a text node); inside a
+ * code block the newline is literal text, which is what code wants.
+ */
+function replaceInline(tr, from, to, text) {
+  const raw = String(text == null ? '' : text);
+  if (!/\n/.test(raw) || tr.doc.resolve(from).parent.type.name === 'code_block') {
+    tr.insertText(raw, from, to);
+    return;
+  }
+  const marks = tr.doc.resolve(from).marks();
+  const nodes = [];
+  raw.split(/\r?\n/).forEach((line, i) => {
+    if (i) nodes.push(schema.nodes.hard_break.create(null, null, marks));
+    if (line) nodes.push(schema.text(line, marks));
+  });
+  tr.replaceWith(from, to, nodes);
+}
 
 /* ------------------------------------------------------------------ *
  * State snapshot for the ribbon + status bar
@@ -112,6 +134,7 @@ export function createEditor({ mount, markdown = '', onChange, onState, onLink }
   const plugins = [
     history(),
     tableEditing(),
+    searchPlugin(),
     keymap(editorKeymap),
     keymap(baseKeymap),
   ];
@@ -230,10 +253,84 @@ export function createEditor({ mount, markdown = '', onChange, onState, onLink }
       const a = Math.max(0, Math.min(from, max));
       const b = Math.max(0, Math.min(to, max));
       try {
-        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, a, b)));
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, a, b)).scrollIntoView());
       } catch (err) {
         /* position not text-selectable */
       }
+    },
+
+    /* -- search ---------------------------------------------------- */
+
+    /** Find every occurrence of `query`; matches carry document positions. */
+    search(query, opts) {
+      return findDocMatches(view.state.doc, query, opts || {});
+    },
+
+    /**
+     * Paint match highlights. `query`/`opts` are remembered by the plugin
+     * so the highlights follow edits until the search is cleared.
+     */
+    setSearch(matches, current, query, opts) {
+      view.dispatch(view.state.tr.setMeta(searchKey, {
+        matches: matches || [],
+        current: typeof current === 'number' ? current : -1,
+        query: query || '',
+        opts: opts || null,
+      }));
+    },
+
+    clearSearch() {
+      const s = searchKey.getState(view.state);
+      if (!s || (!s.matches.length && !s.query)) return;
+      view.dispatch(view.state.tr.setMeta(searchKey, { matches: [], current: -1, query: '', opts: null }));
+    },
+
+    /** Replace one document range with plain text. */
+    replaceRange(from, to, text) {
+      const tr = view.state.tr;
+      replaceInline(tr, from, to, text);
+      view.dispatch(tr);
+    },
+
+    /**
+     * Replace several non-overlapping ranges in one transaction (a single
+     * undo step). Applied bottom-up so earlier positions stay valid.
+     */
+    replaceMany(replacements) {
+      if (!replacements || !replacements.length) return 0;
+      const tr = view.state.tr;
+      const ordered = replacements.slice().sort((a, b) => b.start - a.start);
+      let applied = 0;
+      for (const r of ordered) {
+        try {
+          replaceInline(tr, r.start, r.end, r.text);
+          applied++;
+        } catch (err) {
+          /* range no longer valid - skip it */
+        }
+      }
+      if (applied) view.dispatch(tr);
+      return applied;
+    },
+
+    /** Current selection as offsets + text (find bar seeding). */
+    selectionRange() {
+      const { from, to } = view.state.selection;
+      return { start: from, end: to, text: view.state.doc.textBetween(from, to, '\n') };
+    },
+
+    /** Index of the match containing or following the caret. */
+    matchIndexAtCaret(matches, preferAfter = false) {
+      if (!matches || !matches.length) return -1;
+      const sel = view.state.selection;
+      const probe = preferAfter ? sel.to : sel.from;
+      for (let i = 0; i < matches.length; i++) {
+        if (matches[i].start <= probe && probe <= matches[i].end) return i;
+      }
+      for (let i = 0; i < matches.length; i++) {
+        if (matches[i].start >= probe) return i;
+      }
+      return 0;
     },
 
     focus() {
@@ -261,4 +358,6 @@ export {
   toPrintHTML,
   toDocx,
   getStateInfo,
+  findDocMatches,
+  buildSearchIndex,
 };

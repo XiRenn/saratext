@@ -954,6 +954,10 @@ h6.md-h { color: var(--fg-muted); }
   font-size: 0.9em;
 }
 
+/* Find matches on the paper page (decorations from the search plugin) */
+.richDoc .rich-match { background: var(--match-bg); border-radius: 2px; }
+.richDoc .rich-match--current { background: var(--match-cur-bg); }
+
 /* ProseMirror essentials (normally shipped as prosemirror.css) */
 .ProseMirror { position: relative; }
 .ProseMirror-selectednode { outline: 2px solid var(--accent); }

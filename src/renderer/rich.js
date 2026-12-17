@@ -234,10 +234,56 @@ const Rich = (() => {
     return true;
   }
 
+  /* ---------------------------------------------------------------- *
+   * Find / replace adapter
+   *
+   * Search (search.js) talks to whichever view owns the buffer. In rich
+   * mode these methods translate its calls onto the engine's document
+   * positions; `setMatches` paints decorations instead of the textarea
+   * highlight layer. Every method is safe while no editor is mounted.
+   * ---------------------------------------------------------------- */
+
+  const searchAdapter = {
+    getSelection() {
+      if (!controller) return { start: 0, end: 0, text: '' };
+      return controller.selectionRange();
+    },
+    findMatches(query, opts) {
+      return controller ? controller.search(query, opts) : [];
+    },
+    setMatches(matches, index, query, opts) {
+      if (!controller) return;
+      if (!matches || !matches.length) {
+        controller.clearSearch();
+        return;
+      }
+      controller.setSearch(matches, index, query, opts);
+    },
+    matchIndexAtCaret(matches, preferAfter) {
+      return controller ? controller.matchIndexAtCaret(matches, preferAfter) : -1;
+    },
+    setSelection(start, end) {
+      if (controller) controller.setSelection(start, end);
+    },
+    replaceRange(start, end, text) {
+      if (controller) controller.replaceRange(start, end, text);
+    },
+    replaceMany(replacements) {
+      return controller ? controller.replaceMany(replacements) : 0;
+    },
+    getText() {
+      return controller ? controller.getMarkdown() : '';
+    },
+    focus() {
+      if (controller) controller.focus();
+    },
+  };
+
   return {
     init, show, hide, destroy,
     isShown, hasFocus, getMarkdown, getStats, getStateInfo, run, focus,
     applyFont, copySelection, cutSelection, pasteText,
+    search: searchAdapter,
     get controller() { return controller; },
   };
 })();

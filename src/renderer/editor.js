@@ -747,7 +747,7 @@ const Editor = (() => {
 
   /**
    * Find every occurrence of `query` in the document.
-   * @returns {Array<{start:number,end:number}>}
+   * @returns {Array<{start:number,end:number,text:string,groups?:string[]}>}
    */
   function findMatches(query, { matchCase = false, wholeWord = false, regex = false } = {}) {
     const text = ta.value;
@@ -765,7 +765,7 @@ const Editor = (() => {
       let guard = 0;
       while ((m = re.exec(text)) !== null) {
         if (m[0].length === 0) { re.lastIndex++; continue; }   // avoid infinite loop
-        results.push({ start: m.index, end: m.index + m[0].length });
+        results.push({ start: m.index, end: m.index + m[0].length, text: m[0], groups: m.slice(1) });
         if (++guard > 20000) break;
       }
       return results;
@@ -779,7 +779,7 @@ const Editor = (() => {
       if (found === -1) break;
       const end = found + needle.length;
       if (!wholeWord || (isBoundary(text, found - 1) && isBoundary(text, end))) {
-        results.push({ start: found, end });
+        results.push({ start: found, end, text: text.slice(found, end) });
       }
       idx = found + Math.max(1, needle.length);
     }
