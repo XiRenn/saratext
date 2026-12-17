@@ -61,7 +61,12 @@ their column alignment, links stay clickable, paragraph alignment carries over,
 and the Document font becomes the package's default font. Local images referenced
 relative to the document's folder (`![alt](images/pic.png)`) render as real
 pictures in the editor, the preview, the PDF and the `.docx`; unresolved or
-remote images stay labelled placeholders. `Ctrl+Shift+I` (or the ribbon's image
+remote images stay labelled placeholders. `Ctrl+Shift+O` (or File → Import Word)
+opens a real `.docx` as an editable markdown tab: headings, alignment, lists and
+task boxes, tables, quotes, code blocks, links and pictures come across, and
+embedded images are written to `images/` beside the file. The importer handles
+both stored and deflated Word packages and never executes anything from the
+document. `Ctrl+Shift+I` (or the ribbon's image
 button, Format menu, or right-click) inserts a picture from a file picker: save
 the document first, and files outside its folder are copied into `images/`
 (reusing identical files and adding `-2`, `-3`… on name clashes). Dragging image
@@ -110,6 +115,7 @@ fullscreen, custom dark-theme menu bar, native unsaved-changes guards.
 | `Ctrl+Shift+S` | Save As |
 | `Ctrl+Shift+P` | Print / Export PDF |
 | `Ctrl+Shift+W` | Save as Word (.docx) |
+| `Ctrl+Shift+O` | Import Word (.docx) |
 | `Ctrl+W` | Close tab |
 | `Ctrl+Shift+T` | Reopen closed tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
@@ -190,7 +196,7 @@ modes, and if it is open while you switch views it re-scans the new one.
 ## Architecture
 
 ```
-main.js                  Window lifecycle, filesystem access, dialogs, image reading/importing,
+main.js                  Window lifecycle, filesystem access, dialogs, image/Word package reading,
                          print-to-PDF, .docx writing, global hotkey, autosave storage, close guard
 preload.js               contextBridge — the renderer's only privileged surface
 rich-src/                Rich-text engine source (bundled, not loaded directly)
@@ -203,6 +209,7 @@ rich-src/                Rich-text engine source (bundled, not loaded directly)
   zip.js                 minimal stored-ZIP writer for the .docx package (CRC-32, no deps)
   search.js              in-document search: flat projection -> doc positions, highlight plugin
   index.js               createEditor() + public SaraRich surface
+    docx-import.js       OOXML parts -> markdown (DOMParser, no execution)
 src/
   index.html             App shell and markup
   vendor/
@@ -233,12 +240,13 @@ scripts/
   lib/cdp.js             Shared headless-Chromium/CDP client for the UI tests
   check-open-with.js     Shell "Open with" argv checks (npm run test:shell)
   check-image-source.js  Image path + import/copy rules in main.js (npm run test:images)
+  check-docx-zip.js      Word package reading: ZIP/deflate, safety, media (npm run test:docx)
   check-preview-bridge.js Verifies the injected mock bridge parses (npm run test:bridge)
   test-menu.js           Menu bar regression suite (npm run test:menu)
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, alignment, images + insert image, editing, find/replace, PDF + .docx export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, images + insert image, editing, find/replace, PDF + .docx export/import (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -313,6 +321,20 @@ label), and only `safeHref`-approved
 links become hyperlink relationships — a `javascript:` link exports as plain
 text. The export never changes the open document: the markdown buffer stays the
 source of truth, so a `.docx` is a snapshot, not a new tab.
+
+**Word import is ZIP reading plus a careful XML walk.** `file:read-docx` uses
+the central directory, so it accepts both stored and deflated entries (Word
+normally deflates). Before inflating anything it caps entries and total
+uncompressed size, rejects absolute/traversing names, and only ever writes
+whitelisted image media — to `images/` beside the `.docx`, reusing identical
+files and suffixing collisions. The renderer's `fromDocx` walks the extracted
+XML with `DOMParser`: style IDs and `numbering.xml` decide headings, code and
+bullet/ordered/nesting (including `startOverride`), paragraph borders decide
+quotes and rules, and the `☐`/`☑` glyphs written by our exporter become task
+items. Relationship targets are filtered with the same `safeHref` used by
+export, so a hostile `javascript:` URL stays inert text. The result opens as a
+new, dirty markdown tab pointed at the matching `.md` path, which makes the
+extracted pictures resolve immediately; nothing is written until the user saves.
 
 **Find & replace is view-agnostic.** The find bar owns the UI and the current
 match; match discovery, highlighting, selection and replacement go through a
@@ -521,6 +543,7 @@ This is a development aid only — it is not part of the shipped app.
 npm test                   # all browser suites, plus the unit and bridge checks
 npm run test:shell         # shell "Open with" argv parsing (pure unit checks)
 npm run test:images        # markdown image path rules: containment, types, schemes (pure unit checks)
+npm run test:docx          # Word package reading: stored/deflated ZIP, safety, media extraction
 npm run test:bridge        # the mock bridge the preview server injects parses
 npm run test:menu          # menu bar: every dropdown, every item, layering, keyboard
 npm run test:ui            # context menus + font dialog

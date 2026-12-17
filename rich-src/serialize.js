@@ -35,7 +35,7 @@ function longestRun(text, ch) {
  * Escaping
  * ------------------------------------------------------------------ */
 
-function escapeText(text, opts) {
+export function escapeText(text, opts) {
   let s = String(text);
   s = s.replace(/\\/g, '\\\\');
   s = s.replace(/`/g, '\\`');

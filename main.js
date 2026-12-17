@@ -24,6 +24,7 @@ const {
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const zlib = require('node:zlib');
 
 const isPackaged = app.isPackaged;
 const isDev = process.argv.includes('--dev');
@@ -568,6 +569,110 @@ const IMAGE_DIALOG_FILTERS = [
 ];
 
 /* ------------------------------------------------------------------ *
+ * Word (.docx) import
+ *
+ * A .docx is an OPC package: a ZIP of XML parts. Word and LibreOffice
+ * normally deflate the entries, so the reader handles both stored (method 0)
+ * and deflated (method 8) entries. Sizes are capped before inflating to keep
+ * a malicious archive from filling memory, and entry names are checked so a
+ * package cannot write outside its own folder (nothing is extracted to disk
+ * except whitelisted images).
+ * ------------------------------------------------------------------ */
+
+const DOCX_FILTERS = [{ name: 'Word Document', extensions: ['docx'] }, { name: 'All Files', extensions: ['*'] }];
+const ZIP_MAX_ENTRIES = 2000;
+const ZIP_MAX_UNCOMPRESSED = 64 * 1024 * 1024;
+
+/**
+ * Read a ZIP archive into a Map<normalizedName, Buffer>.
+ * Uses the central directory, which carries authoritative sizes even when
+ * local headers use data descriptors.
+ */
+function readZipEntries(buffer) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length < 22) throw new Error('not-a-zip');
+
+  // Locate the end-of-central-directory record (the comment can be up to 64 KiB).
+  let eocd = -1;
+  const floor = Math.max(0, buf.length - 22 - 65535);
+  for (let i = buf.length - 22; i >= floor; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('not-a-zip');
+
+  const count = buf.readUInt16LE(eocd + 10);
+  const cdStart = buf.readUInt32LE(eocd + 16);
+  if (!count || count > ZIP_MAX_ENTRIES) throw new Error('bad-package');
+
+  const entries = new Map();
+  let total = 0;
+  let p = cdStart;
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new Error('bad-package');
+    const method = buf.readUInt16LE(p + 10);
+    const compressed = buf.readUInt32LE(p + 20);
+    const uncompressed = buf.readUInt32LE(p + 24);
+    const nameLength = buf.readUInt16LE(p + 28);
+    const extraLength = buf.readUInt16LE(p + 30);
+    const commentLength = buf.readUInt16LE(p + 32);
+    const local = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLength).replace(/\\/g, '/');
+
+    if (!name || name.startsWith('/') || /^[a-z]:/i.test(name) || /(^|\/)\.\.(\/|$)/.test(name)) {
+      throw new Error('unsafe-entry');
+    }
+    total += uncompressed;
+    if (total > ZIP_MAX_UNCOMPRESSED) throw new Error('package-too-large');
+    if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) throw new Error('bad-package');
+
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    if (start + compressed > buf.length) throw new Error('bad-package');
+    const raw = buf.subarray(start, start + compressed);
+    let data;
+    if (method === 0) data = Buffer.from(raw);
+    else if (method === 8) data = zlib.inflateRawSync(raw);
+    else throw new Error('unsupported-compression');
+    if (data.length !== uncompressed) throw new Error('bad-package');
+
+    entries.set(name, data);
+    p += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+/**
+ * Write a Word package's media parts beside the .docx so the generated
+ * markdown uses document-relative paths. Identical files are reused and
+ * collisions get -2, -3..., matching the image picker's behaviour.
+ */
+async function writeDocxMedia(docxPath, entries) {
+  const out = {};
+  const imagesDir = path.join(path.dirname(docxPath), 'images');
+  let wrote = false;
+  for (const [name, bytes] of entries) {
+    if (!/^word\/media\/.+/i.test(name)) continue;
+    const ext = path.extname(name).toLowerCase();
+    if (!IMAGE_TYPES[ext] || !bytes.length || bytes.length > MAX_IMAGE_BYTES) continue;
+
+    const base = path.basename(name).replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_') || 'image' + ext;
+    if (!wrote) { await fsp.mkdir(imagesDir, { recursive: true }); wrote = true; }
+    let file = base;
+    let suffix = 2;
+    for (;;) {
+      const target = path.join(imagesDir, file);
+      let existing = null;
+      try { existing = await fsp.readFile(target); } catch { /* free name */ }
+      if (!existing) { await fsp.writeFile(target, bytes); break; }
+      if (existing.length === bytes.length && Buffer.compare(existing, bytes) === 0) break;
+      const dot = base.lastIndexOf('.');
+      file = dot > 0 ? `${base.slice(0, dot)}-${suffix++}${base.slice(dot)}` : `${base}-${suffix++}`;
+    }
+    out[name] = 'images/' + file.split(path.sep).join('/');
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
  * IPC
  * ------------------------------------------------------------------ */
 
@@ -662,6 +767,41 @@ function registerIPC() {
   /** Import a dropped image file without showing a dialog. */
   ipcMain.handle('file:import-image', async (_e, payload = {}) => {
     return importImageIntoDoc(payload.docPath, payload.sourcePath);
+  });
+
+  /**
+   * Read a Word (.docx) package. Main unzips it and extracts the XML parts
+   * the renderer needs; the renderer turns those into markdown. Media files
+   * are written beside the .docx so relative image links already resolve.
+   */
+  ipcMain.handle('file:read-docx', async (_e, payload = {}) => {
+    let source = typeof payload.path === 'string' && payload.path.trim() ? payload.path.trim() : null;
+    if (!source) {
+      const result = await dialog.showOpenDialog(win, {
+        title: 'Import Word Document',
+        filters: DOCX_FILTERS,
+        properties: ['openFile'],
+      });
+      if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
+      source = result.filePaths[0];
+    }
+
+    try {
+      const entries = readZipEntries(await fsp.readFile(source));
+      const document = entries.get('word/document.xml');
+      if (!document) return { ok: false, error: 'not-a-word-document' };
+
+      const xml = {
+        document: document.toString('utf8'),
+        styles: (entries.get('word/styles.xml') || Buffer.alloc(0)).toString('utf8'),
+        numbering: (entries.get('word/numbering.xml') || Buffer.alloc(0)).toString('utf8'),
+        rels: (entries.get('word/_rels/document.xml.rels') || Buffer.alloc(0)).toString('utf8'),
+      };
+      const media = await writeDocxMedia(source, entries);
+      return { ok: true, path: source, xml, media };
+    } catch (err) {
+      return { ok: false, error: err.message || 'could-not-read-word-file' };
+    }
   });
 
   /** Save to an existing path, or prompt for one when `forceDialog` is set. */

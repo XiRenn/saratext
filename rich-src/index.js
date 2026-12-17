@@ -21,6 +21,7 @@ import { parseMarkdown } from './parse.js';
 import { serializeMarkdown } from './serialize.js';
 import { toPrintHTML } from './print.js';
 import { toDocx } from './docx.js';
+import { fromDocx } from './docx-import.js';
 import { searchPlugin, searchKey, findDocMatches, buildSearchIndex } from './search.js';
 import { richCommands, editorKeymap, setLink, toggleTaskAt, findAncestor } from './commands.js';
 
@@ -478,6 +479,7 @@ export {
   serializeMarkdown,
   toPrintHTML,
   toDocx,
+  fromDocx,
   getStateInfo,
   findDocMatches,
   buildSearchIndex,

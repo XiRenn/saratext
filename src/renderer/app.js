@@ -843,6 +843,50 @@
   }
 
   /**
+   * Import a Word (.docx) file. Main unzips the package and writes any media
+   * beside it; the rich engine converts the OOXML parts into markdown. The
+   * result opens in a new tab pointed at the matching .md path so relative
+   * image links resolve immediately, but stays dirty until the user saves.
+   */
+  async function cmdImportDocx() {
+    if (!window.sara.readDocx || !window.SaraRich || !window.SaraRich.fromDocx) {
+      toast('Word import is not available', 'warn', 2400);
+      return;
+    }
+    const res = await window.sara.readDocx({});
+    if (!res || !res.ok) {
+      if (res && res.canceled) return;
+      toast(`Could not import Word file: ${(res && res.error) || 'unknown error'}`, 'error', 4200);
+      return;
+    }
+    let markdown = '';
+    try {
+      markdown = window.SaraRich.fromDocx(res.xml || {}, res.media || {});
+    } catch (err) {
+      toast(`Could not read the Word document: ${err.message}`, 'error', 4200);
+      return;
+    }
+    if (!markdown.trim()) {
+      toast('No readable text found in that Word document', 'warn', 3600);
+      return;
+    }
+
+    stashActive();
+    const mdPath = String(res.path).replace(/\.docx$/i, '.md');
+    const doc = Docs.newDoc({
+      path: mdPath,
+      name: Docs.basename(mdPath),
+      text: markdown,
+      savedText: '',       // conversion is a new buffer, not a saved file
+      eol: 'LF',
+    });
+    Docs.add(doc, { activate: true });
+    presentDoc(doc);
+    Store.addRecent(res.path);
+    toast(`Imported ${Docs.basename(res.path)} — save to create ${Docs.basename(mdPath)}`, 'ok', 3600);
+  }
+
+  /**
    * Collapse `.` and `..` segments without touching the filesystem.
    * @returns {string|null} null when the path would climb above its root
    */
@@ -1171,6 +1215,7 @@
         '  Ctrl+N            New          Ctrl+O        Open',
         '  Ctrl+S            Save         Ctrl+Shift+S  Save As',
         '  Ctrl+Shift+W      Save as Word (.docx)',
+        '  Ctrl+Shift+O      Import Word (.docx)',
         '  Ctrl+W            Close tab    Ctrl+Shift+T  Reopen closed',
         '  Ctrl+Tab          Next tab     Ctrl+P        Recent files',
         '',
@@ -1325,6 +1370,8 @@
 
     C.register({ id: 'file.docx', label: 'Save as Word (.docx)…', accel: 'ctrl+shift+w', category: 'File',
       enabled: noDoc, run: cmdSaveDocx });
+    C.register({ id: 'file.importDocx', label: 'Import Word (.docx)…', accel: 'ctrl+shift+o', category: 'File',
+      run: cmdImportDocx });
 
     C.register({ id: 'file.close', label: 'Close Tab', accel: 'ctrl+w', category: 'File',
       enabled: noDoc, run: () => closeTab(Docs.activeId) });
@@ -1591,7 +1638,7 @@
     /* -- Menu bar layout ------------------------------------------- */
     C.menu('File', [
       'file.new', 'file.open', 'file.recent', '-',
-      'file.save', 'file.saveAs', 'file.print', 'file.docx', '-',
+      'file.save', 'file.saveAs', '-', 'file.print', 'file.docx', 'file.importDocx', '-',
       'file.close', 'file.closeOthers', 'file.reopenClosed', '-',
       'file.encoding', 'file.reveal', 'file.copyPath', '-',
       'file.quit',

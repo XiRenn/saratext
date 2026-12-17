@@ -18,7 +18,10 @@
  *     4b. Word export: `toDocx` yields a valid stored-ZIP OOXML package
  *        (every XML part well-formed) carrying headings, marks, alignment,
  *        tables, numbering with start overrides, tasks, code and links,
- *        with unsafe links never becoming relationships.
+ *        with unsafe links never becoming relationships,
+ *     4d. Word import from those same OOXML parts gives the markdown subset
+ *        back: headings, marks, alignment, lists (including start=3), tasks,
+ *        code, tables, quotes, rules and safe-only links.
  *
  *   MODE SWITCHING
  *     4. Ctrl+Shift+R enters rich mode: source pane + gutter leave the
@@ -545,6 +548,34 @@ const line = (label, ok, detail = '') =>
     docxOk
       ? `${Object.keys(dz).length} parts, valid zip + XML, h1/h2, marks, alignment, table, numbering start=3, tasks, code, link`
       : `zip=${JSON.stringify(docxZip.bad)} xml=${JSON.stringify(xmlErrors)} parts=${Object.keys(dz).join(',')}`);
+
+  /* ---- Word import: read the parts we just exported back to markdown ---- */
+
+  const docxParts = {
+    document: dz['word/document.xml'],
+    styles: dz['word/styles.xml'],
+    numbering: dz['word/numbering.xml'],
+    rels: dz['word/_rels/document.xml.rels'],
+  };
+  const imported = await ev(`window.SaraRich.fromDocx(${JSON.stringify(docxParts)}, {})`);
+  const mustContain = [
+    '# Title & \\<stuff>', '## Section', '<!-- align: center -->',
+    '**bold**', '*italic*', '`code`', '~~struck~~',
+    '[link](https://example.com/a?x=1&y=2)', '<!-- align: justify -->',
+    '> Quoted **text**', '- one', '- two', '  - nested',
+    '1. first', '2. second', '3. third', '4. fourth',
+    '- [x] done', '- [ ] todo', '```\nconst a = 1;\n```',
+    '| Left | Center | Right |', '| --- | :---: | ---: |', '| a | b | c |',
+    '---',
+  ];
+  const docxImportOk = typeof imported === 'string' && imported.length > 0
+    && mustContain.every((part) => imported.includes(part))
+    && !/(^|[^\\])\]\(javascript:/i.test(imported)   // unsafe URL stays escaped text
+    && /^# /.test(imported);
+  line('docx-import', docxImportOk,
+    docxImportOk
+      ? `${imported.split('\n').length} lines round-tripped from the exported OOXML parts`
+      : `missing=${JSON.stringify(mustContain.filter((p) => !String(imported).includes(p)))} imported=${JSON.stringify(imported)}`);
 
   /* ---- image embedding: print data: URIs + docx media parts ---- */
 
@@ -1406,6 +1437,51 @@ const line = (label, ok, detail = '') =>
     && !wiring.inSource.boldEnabled && wiring.inSource.deleteLineEnabled
     && wiring.inSource.goToLineEnabled,
     `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; docx=${wiring.accelDocx}, image=${wiring.accelImage}; source-only commands greyed in rich mode`);
+
+  /* ================================================================ *
+   * 18b. Word import command (wiring + new tab)
+   * ================================================================ */
+
+  const importCommand = await ev(`(() => {
+    const c = Commands.get('file.importDocx');
+    const file = Commands.menuLayout.find((m) => m.label === 'File');
+    return {
+      present: Boolean(c), accel: c ? c.accel : null,
+      menu: Boolean(file && file.items.includes('file.importDocx')),
+      bridge: Boolean(window.sara.readDocx),
+      engine: Boolean(window.SaraRich && window.SaraRich.fromDocx),
+    };
+  })()`);
+
+  const IMPORT_XML = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    + '<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+    + '<w:r><w:t>Imported from Word</w:t></w:r></w:p></w:body></w:document>';
+  const importResult = await ev(`(async () => {
+    window.__docxReads = 0;
+    window.__mockDocx = ${JSON.stringify({
+      ok: true,
+      path: 'C:/mock/report.docx',
+      xml: { document: IMPORT_XML, styles: '', numbering: '', rels: '' },
+      media: {},
+    })};
+    const before = Docs.count();
+    await Commands.run('file.importDocx');
+    await new Promise((r) => setTimeout(r, 260));
+    const doc = Docs.active();
+    return {
+      before, after: Docs.count(), reads: window.__docxReads,
+      name: doc.name, path: doc.path, text: doc.text, dirty: Docs.isDirty(doc),
+    };
+  })()`);
+  const importOk = importCommand.present && importCommand.accel === 'ctrl+shift+o'
+    && importCommand.menu && importCommand.bridge && importCommand.engine
+    && importResult.reads === 1 && importResult.after === importResult.before + 1
+    && importResult.name === 'report.md' && importResult.path === 'C:/mock/report.md'
+    && importResult.text === '# Imported from Word' && importResult.dirty;
+  line('docx-import-cmd', importOk,
+    importOk
+      ? 'command + menu + bridge present; import opened a dirty report.md tab with the converted markdown'
+      : `cmd=${JSON.stringify(importCommand)} result=${JSON.stringify(importResult)}`);
 
   /* ================================================================ *
    * 19. Console health

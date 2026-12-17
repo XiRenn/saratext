@@ -105,6 +105,11 @@ const BRIDGE = `
     printPdf: async (payload) => { window.__printed = payload; return { ok: true, path: 'C:/mock/out.pdf' }; },
     // Records the base64 .docx package so the rich-mode suite can unzip it.
     saveDocx: async (payload) => { window.__docx = payload; return { ok: true, path: 'C:/mock/out.docx' }; },
+    // ImportWord flow: tests seed window.__mockDocx with XML parts.
+    readDocx: async (payload) => {
+      window.__docxReads = (window.__docxReads || 0) + 1;
+      return window.__mockDocx || { ok: false, canceled: true };
+    },
     fileExists: async () => ({ ok: true, exists: true }),
     revealFile: async () => ({ ok: true }),
     openExternal: async (url) => { window.__external.push(String(url)); return { ok: true }; },
