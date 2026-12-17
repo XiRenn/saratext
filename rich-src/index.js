@@ -9,7 +9,7 @@
  * about the rest of the app.
  */
 
-import { EditorState, TextSelection } from 'prosemirror-state';
+import { EditorState, TextSelection, NodeSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { keymap } from 'prosemirror-keymap';
 import { history, undoDepth, redoDepth } from 'prosemirror-history';
@@ -306,6 +306,44 @@ export function createEditor({ mount, markdown = '', onChange, onState, onLink, 
         console.error('[saratext] task toggle failed:', err);
       }
       return false;
+    },
+
+    /**
+     * Insert an image at the caret (or replace a selected image) and select
+     * the new node, so it can be deleted or replaced immediately.
+     */
+    insertImage({ src, alt = '', title = null } = {}) {
+      if (!src) return false;
+      const image = schema.nodes.image.create({ src, alt, title });
+      const sel = view.state.selection;
+      let tr = view.state.tr;
+      let pos;
+
+      if (sel instanceof NodeSelection && sel.node.type.name === 'image') {
+        // Keep the selected image and add the new one beside it. Replacing
+        // here would silently swallow the previous image when a second one
+        // is picked or dropped straight after the first.
+        pos = sel.to;
+        tr = tr.insert(pos, image);
+      } else if (sel.$from.parent.isTextblock) {
+        pos = sel.from;
+        tr = tr.replaceSelectionWith(image);
+      } else if (sel.$from.depth >= 1) {
+        // Selection sits between blocks: add a paragraph holding the image
+        // after the current top-level block.
+        const after = sel.$from.after(1);
+        pos = after + 1;
+        tr = tr.insert(after, schema.nodes.paragraph.create(null, image));
+      } else {
+        return false;
+      }
+
+      try {
+        view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView());
+        return true;
+      } catch (err) {
+        return false;
+      }
     },
 
     insertText(text) {

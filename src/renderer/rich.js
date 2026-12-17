@@ -241,6 +241,14 @@ const Rich = (() => {
     return true;
   }
 
+  /** Insert an image node; the caller has already copied the file locally. */
+  function insertImage(attrs) {
+    if (!controller) return false;
+    const ok = Boolean(controller.insertImage(attrs));
+    if (ok) controller.focus();
+    return ok;
+  }
+
   /* ---------------------------------------------------------------- *
    * Find / replace adapter
    *
@@ -289,7 +297,7 @@ const Rich = (() => {
   return {
     init, show, hide, destroy,
     isShown, hasFocus, getMarkdown, getStats, getStateInfo, run, focus,
-    applyFont, copySelection, cutSelection, pasteText,
+    applyFont, copySelection, cutSelection, pasteText, insertImage,
     search: searchAdapter,
     get controller() { return controller; },
   };

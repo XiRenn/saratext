@@ -21,9 +21,10 @@ const source = fs.readFileSync(MAIN, 'utf8');
 const typesMatch = source.match(/const IMAGE_TYPES = \{[\s\S]*?\};/);
 const maxMatch = source.match(/const MAX_IMAGE_BYTES = [^;]+;/);
 const fnMatch = source.match(/function resolveImageTarget\(docPath, rawSrc\) \{[\s\S]*?\n\}/);
+const importMatch = source.match(/async function importImageIntoDoc\(docPath, sourcePath\) \{[\s\S]*?\n\}/);
 
-if (!typesMatch || !maxMatch || !fnMatch) {
-  console.error('FAIL: could not locate IMAGE_TYPES / MAX_IMAGE_BYTES / resolveImageTarget in main.js');
+if (!typesMatch || !maxMatch || !fnMatch || !importMatch) {
+  console.error('FAIL: could not locate IMAGE_TYPES / MAX_IMAGE_BYTES / resolveImageTarget / importImageIntoDoc in main.js');
   process.exit(1);
 }
 
@@ -32,6 +33,11 @@ const resolveImageTarget = new Function(
   'path',
   `${typesMatch[0]}\n${maxMatch[0]}\n${fnMatch[0]}\nreturn resolveImageTarget;`,
 )(path);
+// eslint-disable-next-line no-new-func
+const importIntoDoc = new Function(
+  'path', 'fsp',
+  `${typesMatch[0]}\n${maxMatch[0]}\n${importMatch[0]}\nreturn importImageIntoDoc;`,
+)(path, require('node:fs/promises'));
 
 let failures = 0;
 
@@ -81,8 +87,59 @@ check('null byte', errCase('a\u0000.png', 'unsupported-src'), true);
 check('missing document path', resolveImageTarget('', 'pic.png'), { ok: false, error: 'no-doc' });
 check('empty source', errCase('   ', 'no-src'), true);
 
-if (failures) {
-  console.log(`\n${failures} image-source check(s) failed.`);
+(async () => {
+  const os = require('node:os');
+  const fsp = require('node:fs/promises');
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'saratext-img-'));
+  try {
+    // The document lives in a subfolder so `outside.png` is genuinely outside
+    // its folder; files in the same folder are referenced in place instead.
+    const docDir = path.join(dir, 'doc');
+    await fsp.mkdir(docDir);
+    const docPath = path.join(docDir, 'note.md');
+    await fsp.writeFile(docPath, 'note');
+    const outside = path.join(dir, 'outside.png');
+    await fsp.writeFile(outside, 'PNG-A');
+
+    const first = await importIntoDoc(docPath, outside);
+    check('outside image copied into images/', first.ok && first.src === 'images/outside.png'
+      && first.copied === true && (await fsp.readFile(first.path)).toString() === 'PNG-A', true);
+
+    const inside = path.join(docDir, 'images', 'inside.jpg');
+    await fsp.mkdir(path.dirname(inside), { recursive: true });
+    await fsp.writeFile(inside, 'JPEG');
+    const same = await importIntoDoc(docPath, inside);
+    check('image already in the folder is referenced in place',
+      same.ok === true && same.src === 'images/inside.jpg' && same.copied === false
+      && same.path === inside, true);
+
+    const clashDir = path.join(dir, 'other');
+    await fsp.mkdir(clashDir);
+    const clash = path.join(clashDir, 'outside.png');
+    await fsp.writeFile(clash, 'PNG-B');
+    const second = await importIntoDoc(docPath, clash);
+    check('name collision gets a numeric suffix', second.ok && second.src === 'images/outside-2.png', true);
+
+    const again = await importIntoDoc(docPath, outside);
+    check('identical file reuses the existing name',
+      again.ok && again.src === 'images/outside.png' && again.copied === false, true);
+
+    check('unsupported extension rejected',
+      (await importIntoDoc(docPath, path.join(dir, 'notes.txt'))).ok, false);
+    check('missing source rejected',
+      (await importIntoDoc(docPath, path.join(dir, 'none.png'))).ok, false);
+    check('missing document rejected',
+      (await importIntoDoc('', outside)).ok, false);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+
+  if (failures) {
+    console.log(`\n${failures} image-source check(s) failed.`);
+    process.exit(1);
+  }
+  console.log('\nAll image-source checks passed.');
+})().catch((err) => {
+  console.error('image-source checks crashed:', err.message);
   process.exit(1);
-}
-console.log('\nAll image-source checks passed.');
+});

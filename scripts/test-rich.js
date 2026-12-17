@@ -47,6 +47,10 @@
  *        cleanly and carries the current buffer (rich-mode edits included),
  *   14c. images: print embeds resolved images as data: URIs and .docx embeds
  *        them as word/media parts (unresolved / SVG keep the placeholder),
+ *   14d. insert image: the picker writes an image node into rich mode,
+ *        dropped image files take the import path, cancel is a no-op,
+ *        source mode inserts markdown at the caret, and an unsaved document
+ *        is refused before the picker opens,
  *    15. the status bar reports words in rich mode,
  *    16. find & replace works on the paper page: matches map back to the
  *        document, highlights follow navigation, replace one/all undo in a
@@ -904,6 +908,82 @@ const line = (label, ok, detail = '') =>
     `pic.png -> <img> (${richImg.natural}px wide), missing.png stays a placeholder, markdown unchanged`);
 
   /* ================================================================ *
+   * 14d. Insert image: picker + dropped files (rich mode)
+   * ================================================================ */
+
+  const insertCmd = await ev(`(() => {
+    const c = Commands.get('format.image');
+    const fmt = Commands.menuLayout.find((m) => m.label === 'Format');
+    return {
+      present: Boolean(c), accel: c ? c.accel : null, enabled: c ? c.enabled() : false,
+      menu: Boolean(fmt && fmt.items.includes('format.image')),
+      ctx: ContextMenu.layout('rich').includes('format.image'),
+      ribbon: Boolean(document.querySelector('[data-cmd="format.image"]')),
+      bridge: Boolean(window.sara.pickImage && window.sara.importImage),
+    };
+  })()`);
+
+  await ev(`(async () => {
+    // Caret at the start of the Intro paragraph, so the image lands inline.
+    window.__sel('Intro (edited)');
+    const c = Rich.controller;
+    const sel = c.view.state.selection;
+    c.setSelection(sel.from, sel.from);
+    window.__pickCalls = 0;
+    window.__mockPickImage = { ok: true, src: 'images/picked.png', copied: true, path: 'C:/mock/images/picked.png' };
+    await Commands.run('format.image');
+    await new Promise((r) => setTimeout(r, 320));
+    return true;
+  })()`);
+
+  const picked = await ev(`(() => ({
+    calls: window.__pickCalls, docPath: window.__pickedDocPath, activePath: Docs.active().path,
+    md: Docs.active().text,
+    labels: [...document.querySelectorAll('.richDoc .rich-img__label')].map((n) => n.textContent),
+  }))()`);
+
+  await ev(`(async () => {
+    // A dropped image goes through importImage, not the "open text" path.
+    window.__importCalls = 0;
+    window.__mockImport = { ok: true, src: 'images/dropped.jpg', copied: true, path: 'C:/mock/images/dropped.jpg' };
+    const original = window.sara.pathForFile;
+    window.sara.pathForFile = (f) => (f.name === 'dropped.jpg' ? 'C:/mock/drop/dropped.jpg' : null);
+    const dt = new DataTransfer();
+    dt.items.add(new File(['jpg'], 'dropped.jpg', { type: 'image/jpeg' }));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 320));
+    window.sara.pathForFile = original;
+    return true;
+  })()`);
+
+  const dropped = await ev(`(() => ({
+    calls: window.__importCalls, md: Docs.active().text,
+    labels: [...document.querySelectorAll('.richDoc .rich-img__label')].map((n) => n.textContent),
+  }))()`);
+
+  await ev(`(async () => {
+    const before = Docs.active().text;
+    window.__mockPickImage = { ok: false, canceled: true };
+    await Commands.run('format.image');
+    await new Promise((r) => setTimeout(r, 120));
+    window.__cancelSame = Docs.active().text === before;
+    return true;
+  })()`);
+  const cancelled = await ev(`window.__cancelSame`);
+
+  const insertRichOk = insertCmd.present && insertCmd.accel === 'ctrl+shift+i' && insertCmd.enabled
+    && insertCmd.menu && insertCmd.ctx && insertCmd.ribbon && insertCmd.bridge
+    && picked.calls === 1 && picked.docPath === picked.activePath
+    && picked.md.includes('![picked](images/picked.png)') && picked.labels.includes('picked')
+    && dropped.calls === 1 && dropped.md.includes('![dropped](images/dropped.jpg)')
+    && dropped.md.includes('![picked](images/picked.png)')   // second insert keeps the first
+    && dropped.labels.includes('dropped') && cancelled;
+  line('insert-image', insertRichOk,
+    insertRichOk
+      ? 'picker + drop insert image nodes with relative markdown src; cancel leaves the buffer untouched'
+      : `cmd=${JSON.stringify(insertCmd)} pick=${JSON.stringify(picked)} drop=${JSON.stringify(dropped)} cancel=${cancelled}`);
+
+  /* ================================================================ *
    * 14. Print / Export PDF payload
    * ================================================================ */
 
@@ -1132,6 +1212,7 @@ const line = (label, ok, detail = '') =>
       imgs: body.querySelectorAll('.md-img--ready img').length,
       placeholders: body.querySelectorAll('.md-img:not(.md-img--ready)').length,
       mdImg: body.querySelectorAll('.md-img').length,
+      srcs: [...body.querySelectorAll('.md-img')].map((n) => n.dataset.src),
       src: img ? img.getAttribute('src').slice(0, 22) : null,
       alt: img ? img.getAttribute('alt') : null,
     };
@@ -1143,8 +1224,8 @@ const line = (label, ok, detail = '') =>
   })()`);
   line('image-preview', prevImg.mode === 'split' && prevImg.imgs === 1
     && prevImg.src === 'data:image/png;base64,' && prevImg.alt === 'pic'
-    && prevImg.mdImg === 2 && prevImg.placeholders === 1,
-    `preview: 1 resolved <img>, 1 placeholder (missing.png), mode=${prevImg.mode}`);
+    && prevImg.mdImg === 4 && prevImg.placeholders === 3,
+    `preview: 1 resolved <img>, 3 placeholders, mode=${prevImg.mode}, srcs=${JSON.stringify(prevImg.srcs)}`);
 
   /* ================================================================ *
    * 5. Back in source: VS Code features still work
@@ -1162,6 +1243,46 @@ const line = (label, ok, detail = '') =>
     && source.gutterDisplay !== 'none' && source.gutterLines > 5
     && source.text.includes('# SaraText') && source.text.includes('- [x] done'),
     `mode=${source.mode} gutter lines=${source.gutterLines}, markdown intact`);
+
+  /* ================================================================ *
+   * 14e. Insert image in source mode + unsaved document guard
+   * ================================================================ */
+
+  const sourceInsert = await ev(`(async () => {
+    const ta = document.getElementById('editor');
+    ta.focus();
+    ta.setSelectionRange(0, 0);
+    const before = ta.value;
+    window.__pickCalls = 0;
+    window.__mockPickImage = { ok: true, src: 'images/source file(1).png', copied: true };
+    await Commands.run('format.image');
+    await new Promise((r) => setTimeout(r, 180));
+    return { before, after: ta.value, calls: window.__pickCalls, docText: Docs.active().text };
+  })()`);
+
+  const unsaved = await ev(`(async () => {
+    Commands.run('file.new');
+    await new Promise((r) => setTimeout(r, 220));
+    window.__pickCalls = 0;
+    window.__mockPickImage = { ok: true, src: 'images/never.png' };
+    await Commands.run('format.image');
+    await new Promise((r) => setTimeout(r, 160));
+    const out = { calls: window.__pickCalls, path: Docs.active().path };
+    await Commands.run('file.close');          // discard the clean scratch tab
+    await new Promise((r) => setTimeout(r, 220));
+    out.backToSaved = Boolean(Docs.active().path);
+    return out;
+  })()`);
+
+  const snippet = '![source file(1)](images/source%20file%281%29.png)';
+  const sourceInsertOk = sourceInsert.calls === 1
+    && sourceInsert.after === snippet + sourceInsert.before
+    && sourceInsert.docText === sourceInsert.after
+    && !unsaved.path && unsaved.calls === 0 && unsaved.backToSaved;
+  line('insert-source', sourceInsertOk,
+    sourceInsertOk
+      ? 'source mode wrote escaped markdown at the caret; unsaved document refused before opening the picker'
+      : `pick=${sourceInsert.calls} after=${JSON.stringify(sourceInsert.after.slice(0, 80))} unsaved=${JSON.stringify(unsaved)}`);
 
   /* ================================================================ *
    * 6. Per-tab mode memory
@@ -1256,6 +1377,7 @@ const line = (label, ok, detail = '') =>
       accelRich: Commands.get('view.toggleRich').accel,
       accelPrint: Commands.get('file.print').accel,
       accelDocx: Commands.get('file.docx').accel,
+      accelImage: Commands.get('format.image').accel,
       accelBold: Commands.get('format.bold').accel,
       alignAccels: ['alignLeft', 'alignCenter', 'alignRight', 'alignJustify']
         .map((n) => (Commands.get('format.' + n) || {}).accel || null),
@@ -1273,7 +1395,7 @@ const line = (label, ok, detail = '') =>
   })()`);
 
   line('wiring', wiring.accelRich === 'ctrl+shift+r' && wiring.accelPrint === 'ctrl+shift+p'
-    && wiring.accelDocx === 'ctrl+shift+w'
+    && wiring.accelDocx === 'ctrl+shift+w' && wiring.accelImage === 'ctrl+shift+i'
     && wiring.accelBold === 'ctrl+b'
     && wiring.alignAccels.join() === 'ctrl+l,ctrl+e,ctrl+r,ctrl+j'
     && wiring.formatMenu >= 20 && wiring.formatHasAlign && wiring.viewHasRich && wiring.fileHasPrint
@@ -1283,7 +1405,7 @@ const line = (label, ok, detail = '') =>
     && !wiring.inRich.goToLineEnabled && !wiring.inRich.trimEnabled
     && !wiring.inSource.boldEnabled && wiring.inSource.deleteLineEnabled
     && wiring.inSource.goToLineEnabled,
-    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; docx=${wiring.accelDocx}; source-only commands greyed in rich mode`);
+    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; docx=${wiring.accelDocx}, image=${wiring.accelImage}; source-only commands greyed in rich mode`);
 
   /* ================================================================ *
    * 19. Console health

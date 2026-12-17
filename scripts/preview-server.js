@@ -91,6 +91,16 @@ const BRIDGE = `
       if (!hit) return { ok: false, error: 'not-found' };
       return { ok: true, dataUri: String(hit) };
     },
+    // Insert-image flow: tests seed window.__mockPickImage / __mockImport.
+    pickImage: async (payload) => {
+      window.__pickCalls = (window.__pickCalls || 0) + 1;
+      window.__pickedDocPath = payload && payload.docPath ? String(payload.docPath) : '';
+      return window.__mockPickImage || { ok: false, canceled: true };
+    },
+    importImage: async (payload) => {
+      window.__importCalls = (window.__importCalls || 0) + 1;
+      return window.__mockImport || { ok: false, error: 'not-found' };
+    },
     // Records the printable HTML so the rich-mode suite can assert on it.
     printPdf: async (payload) => { window.__printed = payload; return { ok: true, path: 'C:/mock/out.pdf' }; },
     // Records the base64 .docx package so the rich-mode suite can unzip it.

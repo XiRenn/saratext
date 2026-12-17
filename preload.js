@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('sara', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   /** Resolve a document-relative image to a data: URI (local files only). */
   readImage: (payload) => ipcRenderer.invoke('file:read-image', payload),
+  /** Pick / import an image into the document's folder; returns a markdown src. */
+  pickImage: (payload) => ipcRenderer.invoke('file:pick-image', payload),
+  importImage: (payload) => ipcRenderer.invoke('file:import-image', payload),
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
   printPdf: (payload) => ipcRenderer.invoke('file:print-pdf', payload),
   saveDocx: (payload) => ipcRenderer.invoke('file:save-docx', payload),

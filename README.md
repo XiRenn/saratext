@@ -61,7 +61,13 @@ their column alignment, links stay clickable, paragraph alignment carries over,
 and the Document font becomes the package's default font. Local images referenced
 relative to the document's folder (`![alt](images/pic.png)`) render as real
 pictures in the editor, the preview, the PDF and the `.docx`; unresolved or
-remote images stay labelled placeholders.
+remote images stay labelled placeholders. `Ctrl+Shift+I` (or the ribbon's image
+button, Format menu, or right-click) inserts a picture from a file picker: save
+the document first, and files outside its folder are copied into `images/`
+(reusing identical files and adding `-2`, `-3`… on name clashes). Dragging image
+files onto the window imports them the same way; dropping a second image adds
+it beside the first rather than replacing it. In source mode the command writes
+`![alt](path)` markdown at the caret; in rich mode it inserts a real image node.
 
 **Markdown preview** — `Ctrl+Shift+M` splits the pane and renders the document
 side by side; `Ctrl+Shift+E` gives the preview the whole window. Headings (ATX
@@ -157,6 +163,7 @@ all scoped to the current selection.
 | `Ctrl+B` / `Ctrl+I` | Bold / italic |
 | `Ctrl+Shift+X` | Strikethrough |
 | `Ctrl+K` | Insert link |
+| `Ctrl+Shift+I` | Insert image from file (also works in source mode) |
 | `Ctrl+Alt+0` | Paragraph |
 | `Ctrl+Alt+1` / `2` / `3` | Heading 1 / 2 / 3 |
 | `Ctrl+L` / `E` / `R` / `J` | Align left / center / right / justify (paragraph, heading, or table column) |
@@ -183,7 +190,7 @@ modes, and if it is open while you switch views it re-scans the new one.
 ## Architecture
 
 ```
-main.js                  Window lifecycle, filesystem access, dialogs, image reading,
+main.js                  Window lifecycle, filesystem access, dialogs, image reading/importing,
                          print-to-PDF, .docx writing, global hotkey, autosave storage, close guard
 preload.js               contextBridge — the renderer's only privileged surface
 rich-src/                Rich-text engine source (bundled, not loaded directly)
@@ -225,13 +232,13 @@ scripts/
   preview-server.js      Dev-only: serves the renderer for browser testing
   lib/cdp.js             Shared headless-Chromium/CDP client for the UI tests
   check-open-with.js     Shell "Open with" argv checks (npm run test:shell)
-  check-image-source.js  Markdown image path rules in main.js (npm run test:images)
+  check-image-source.js  Image path + import/copy rules in main.js (npm run test:images)
   check-preview-bridge.js Verifies the injected mock bridge parses (npm run test:bridge)
   test-menu.js           Menu bar regression suite (npm run test:menu)
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, alignment, images, editing, find/replace, PDF + .docx export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, images + insert image, editing, find/replace, PDF + .docx export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -336,6 +343,16 @@ changed file. Remote URLs are never fetched and `data:` sources are used
 directly; anything unresolved keeps the labelled placeholder. SVG renders in
 the editor, preview and print, but exports to `.docx` as its placeholder
 label (Word would need a raster fallback).
+
+**Inserting images keeps the markdown portable.** `file:pick-image` and
+`file:import-image` both funnel into `importImageIntoDoc`: the extension and 12 MB
+cap are checked, a source already inside the document folder is referenced in
+place, and everything else is copied to `images/<name>` with a numeric suffix on
+collisions (byte-identical files reuse the existing copy). Only a relative `src`
+ever reaches the document, so the same markdown opens with its pictures intact
+on any machine. The renderer inserts that `src` as an image node in rich mode or
+escaped markdown in source mode; an unsaved document is refused before the
+picker opens because there is no folder to copy into.
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a

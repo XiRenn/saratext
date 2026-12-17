@@ -413,7 +413,7 @@ const ContextMenu = (() => {
     'edit.undo', 'edit.redo', '-',
     'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll', '-',
     '#Format', '-',
-    'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
+    'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', 'format.image', '-',
     'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
     'format.alignLeft', 'format.alignCenter', 'format.alignRight', 'format.alignJustify', '-',
     'format.bulletList', 'format.orderedList', 'format.taskList', '-',

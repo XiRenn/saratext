@@ -515,6 +515,58 @@ function resolveImageTarget(docPath, rawSrc) {
   return { ok: true, target, mime };
 }
 
+/**
+ * Bring an image file into the document's folder and return the markdown src
+ * to reference it by. Files already inside the folder are referenced in
+ * place; others are copied to `images/<name>`, with a numeric suffix when a
+ * different file already uses that name (identical files are reused).
+ */
+async function importImageIntoDoc(docPath, sourcePath) {
+  if (typeof docPath !== 'string' || !docPath.trim()) return { ok: false, error: 'no-doc' };
+  if (typeof sourcePath !== 'string' || !sourcePath.trim()) return { ok: false, error: 'no-src' };
+  const slash = (p) => p.split(path.sep).join('/');
+  const from = path.resolve(sourcePath.trim());
+  const dir = path.resolve(path.dirname(docPath));
+  const ext = path.extname(from).toLowerCase();
+  if (!IMAGE_TYPES[ext]) return { ok: false, error: 'unsupported-type' };
+
+  let stat;
+  try { stat = await fsp.stat(from); } catch (err) {
+    return { ok: false, error: err.code === 'ENOENT' ? 'not-found' : err.message };
+  }
+  if (!stat.isFile()) return { ok: false, error: 'not-a-file' };
+  if (stat.size > MAX_IMAGE_BYTES) return { ok: false, error: 'too-large' };
+
+  const rel = path.relative(dir, from);
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return { ok: true, src: slash(rel), copied: false, path: from };
+  }
+
+  const imagesDir = path.join(dir, 'images');
+  await fsp.mkdir(imagesDir, { recursive: true });
+  const clean = path.basename(from, ext).replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_') || 'image';
+  let name = clean + ext;
+  let suffix = 2;
+  let reused = false;
+  for (;;) {
+    const candidate = path.join(imagesDir, name);
+    let exists = true;
+    try { await fsp.access(candidate); } catch { exists = false; }
+    if (!exists) break;
+    const [a, b] = await Promise.all([fsp.readFile(candidate), fsp.readFile(from)]);
+    if (a.length === b.length && Buffer.compare(a, b) === 0) { reused = true; break; }
+    name = `${clean}-${suffix++}${ext}`;
+  }
+  const target = path.join(imagesDir, name);
+  if (!reused) await fsp.copyFile(from, target);
+  return { ok: true, src: 'images/' + slash(name), copied: !reused, path: target };
+}
+
+const IMAGE_DIALOG_FILTERS = [
+  { name: 'Images', extensions: Object.keys(IMAGE_TYPES).map((e) => e.slice(1)) },
+  { name: 'All Files', extensions: ['*'] },
+];
+
 /* ------------------------------------------------------------------ *
  * IPC
  * ------------------------------------------------------------------ */
@@ -588,6 +640,28 @@ function registerIPC() {
     } catch (err) {
       return { ok: false, error: err.code === 'ENOENT' ? 'not-found' : err.message };
     }
+  });
+
+  /**
+   * Pick an image to insert. The file is copied into the document's folder
+   * when it lives elsewhere, so the markdown src stays relative and inside
+   * the folder (see `importImageIntoDoc`).
+   */
+  ipcMain.handle('file:pick-image', async (_e, payload = {}) => {
+    if (!payload.docPath) return { ok: false, error: 'Save the document first' };
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Insert Image',
+      defaultPath: path.dirname(payload.docPath),
+      filters: IMAGE_DIALOG_FILTERS,
+      properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
+    return importImageIntoDoc(payload.docPath, result.filePaths[0]);
+  });
+
+  /** Import a dropped image file without showing a dialog. */
+  ipcMain.handle('file:import-image', async (_e, payload = {}) => {
+    return importImageIntoDoc(payload.docPath, payload.sourcePath);
   });
 
   /** Save to an existing path, or prompt for one when `forceDialog` is set. */

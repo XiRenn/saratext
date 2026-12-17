@@ -719,6 +719,57 @@
     else toast('Could not insert the link here', 'warn', 2200);
   }
 
+  /** Alt text for an inserted image: the file name without its extension. */
+  function imageAlt(src) {
+    const name = String(src || '').split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+    return name.replace(/[\[\]\r\n]/g, ' ').trim() || 'image';
+  }
+
+  /** Markdown snippet for an image; escape spaces/brackets in the destination. */
+  function imageMarkdown(src, alt) {
+    const destination = String(src)
+      .replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+    return `![${String(alt).replace(/\]/g, '\\]')}](${destination})`;
+  }
+
+  /** Insert an already-imported image (src relative to the document folder). */
+  function insertImageSource(src, doc = Docs.active()) {
+    if (!src || !doc) return false;
+    const alt = imageAlt(src);
+    if (isRichMode() && Rich.controller) {
+      if (Rich.insertImage({ src, alt })) {
+        scheduleRichSync();
+        return true;
+      }
+      toast('Could not insert the image here', 'warn', 2200);
+      return false;
+    }
+    Editor.insertAtCaret(imageMarkdown(src, alt));
+    syncActiveText();
+    Editor.element.focus();
+    return true;
+  }
+
+  /** Pick an image, copy it beside the document if needed, and insert it. */
+  async function cmdInsertImage() {
+    const doc = activeDocOrWarn();
+    if (!doc) return;
+    if (!doc.path) {
+      toast('Save the document first — images are stored next to it', 'warn', 3200);
+      return;
+    }
+    if (!window.sara.pickImage) {
+      toast('Image insertion is not available', 'warn', 2400);
+      return;
+    }
+    const picked = await window.sara.pickImage({ docPath: doc.path });
+    if (!picked || !picked.ok || picked.canceled) {
+      if (picked && picked.error) toast(`Could not add image: ${picked.error}`, 'error', 3600);
+      return;
+    }
+    insertImageSource(picked.src, doc);
+  }
+
   /**
    * Print / Export PDF. The document is always rendered through the rich
    * schema - even from source mode - so the PDF is the formatted page and
@@ -1149,6 +1200,7 @@
         'RICH MODE',
         '  Ctrl+B / Ctrl+I   Bold / italic       Ctrl+Shift+X  Strikethrough',
         '  Ctrl+K            Link                Ctrl+Alt+0    Paragraph',
+        '  Ctrl+Shift+I      Insert image (saved file needed)',
         '  Ctrl+Alt+1/2/3    Heading 1 / 2 / 3',
         '  Ctrl+L / E / R / J  Align left / center / right / justify',
         '  Ctrl+F / Ctrl+H   Find / Replace (works on the paper page too)',
@@ -1429,6 +1481,8 @@
 
     C.register({ id: 'format.link', label: 'Link…', accel: 'ctrl+k', category: 'Format',
       enabled: richMode, checked: () => Boolean(richInfo().marks.link), run: cmdLink });
+    C.register({ id: 'format.image', label: 'Image…', accel: 'ctrl+shift+i', category: 'Format',
+      enabled: noDoc, run: cmdInsertImage });
 
     fmt('paragraph', 'Paragraph', 'ctrl+alt+0', 'paragraph', (i) => i.block === 'paragraph');
     fmt('heading1', 'Heading 1', 'ctrl+alt+1', 'heading1', (i) => i.block === 'heading1');
@@ -1550,7 +1604,7 @@
       ...ContextMenu.TRANSFORM_ITEMS,
     ]);
     C.menu('Format', [
-      'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
+      'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', 'format.image', '-',
       'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
       'format.alignLeft', 'format.alignCenter', 'format.alignRight', 'format.alignJustify', '-',
       'format.bulletList', 'format.orderedList', 'format.taskList', '-',
@@ -1746,12 +1800,27 @@
 
       const files = [...(e.dataTransfer?.files || [])];
       const paths = [];
+      const imagePaths = [];
       for (const f of files) {
         const p = window.sara.pathForFile ? window.sara.pathForFile(f) : f.path;
-        if (p) paths.push(p);
+        if (!p) continue;
+        if (/\.(?:png|jpe?g|gif|webp|bmp|svg)$/i.test(f.name || p)) imagePaths.push(p);
+        else paths.push(p);
+      }
+      const doc = Docs.active();
+      if (imagePaths.length) {
+        if (!doc || !doc.path) {
+          toast('Save the document first — images are stored next to it', 'warn', 3200);
+        } else if (window.sara.importImage) {
+          for (const sourcePath of imagePaths) {
+            const res = await window.sara.importImage({ docPath: doc.path, sourcePath });
+            if (res && res.ok && res.src) insertImageSource(res.src, doc);
+            else toast(`Could not add ${Docs.basename(sourcePath)}: ${(res && res.error) || 'unknown error'}`, 'error', 3600);
+          }
+        }
       }
       if (paths.length) await openPaths(paths);
-      else if (e.dataTransfer.getData('text')) {
+      else if (!files.length && e.dataTransfer.getData('text')) {
         const text = e.dataTransfer.getData('text');
         if (isRichMode() && Rich.controller) {
           Rich.controller.insertText(text);
