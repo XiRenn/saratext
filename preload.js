@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('sara', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
   printPdf: (payload) => ipcRenderer.invoke('file:print-pdf', payload),
+  saveDocx: (payload) => ipcRenderer.invoke('file:save-docx', payload),
   fileExists: (filePath) => ipcRenderer.invoke('file:exists', filePath),
   revealFile: (filePath) => ipcRenderer.invoke('file:reveal', filePath),
   /**

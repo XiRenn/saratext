@@ -742,6 +742,47 @@
     toast(`Exported ${Docs.basename(res.path)}`, 'ok', 2200);
   }
 
+  /** Base64 for an arbitrary byte array (chunked so big documents stay safe). */
+  function bytesToBase64(bytes) {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  /**
+   * Save as Word (.docx). The rich engine turns the markdown buffer into an
+   * OOXML package (rich-src/docx.js); main only picks a path and writes the
+   * bytes. Works from both modes, like Print / Export PDF.
+   */
+  async function cmdSaveDocx() {
+    const doc = activeDocOrWarn();
+    if (!doc) return;
+    syncActiveText();
+    const markdown = doc.text;
+    if (!markdown.trim()) { toast('Nothing to save', 'warn', 1600); return; }
+    if (!window.sara.saveDocx || !window.SaraRich || !window.SaraRich.toDocx) {
+      toast('Word export is not available', 'warn', 2400);
+      return;
+    }
+
+    const bytes = window.SaraRich.toDocx(markdown, {
+      title: doc.name,
+      fontFamily: Store.get('docFontFamily'),
+      fontSize: currentDocFontSize(),
+    });
+    const suggestedName = `${(doc.name || 'Untitled').replace(/\.[^.]+$/, '')}.docx`;
+    const res = await window.sara.saveDocx({ base64: bytesToBase64(bytes), suggestedName });
+    if (!res || res.ok === false) {
+      if (res && res.canceled) return;
+      toast(`Could not save Word file: ${(res && res.error) || 'unknown error'}`, 'error', 4200);
+      return;
+    }
+    toast(`Saved ${Docs.basename(res.path)}`, 'ok', 2200);
+  }
+
   /**
    * Collapse `.` and `..` segments without touching the filesystem.
    * @returns {string|null} null when the path would climb above its root
@@ -1069,6 +1110,7 @@
         'FILE',
         '  Ctrl+N            New          Ctrl+O        Open',
         '  Ctrl+S            Save         Ctrl+Shift+S  Save As',
+        '  Ctrl+Shift+W      Save as Word (.docx)',
         '  Ctrl+W            Close tab    Ctrl+Shift+T  Reopen closed',
         '  Ctrl+Tab          Next tab     Ctrl+P        Recent files',
         '',
@@ -1218,6 +1260,9 @@
 
     C.register({ id: 'file.print', label: 'Print / Export PDF…', accel: 'ctrl+shift+p', category: 'File',
       enabled: noDoc, run: cmdPrint });
+
+    C.register({ id: 'file.docx', label: 'Save as Word (.docx)…', accel: 'ctrl+shift+w', category: 'File',
+      enabled: noDoc, run: cmdSaveDocx });
 
     C.register({ id: 'file.close', label: 'Close Tab', accel: 'ctrl+w', category: 'File',
       enabled: noDoc, run: () => closeTab(Docs.activeId) });
@@ -1482,7 +1527,7 @@
     /* -- Menu bar layout ------------------------------------------- */
     C.menu('File', [
       'file.new', 'file.open', 'file.recent', '-',
-      'file.save', 'file.saveAs', 'file.print', '-',
+      'file.save', 'file.saveAs', 'file.print', 'file.docx', '-',
       'file.close', 'file.closeOthers', 'file.reopenClosed', '-',
       'file.encoding', 'file.reveal', 'file.copyPath', '-',
       'file.quit',

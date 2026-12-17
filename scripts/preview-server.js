@@ -82,6 +82,8 @@ const BRIDGE = `
     saveFile: async (payload) => ({ ok: true, path: payload.filePath || 'C:/mock/Untitled.txt' }),
     // Records the printable HTML so the rich-mode suite can assert on it.
     printPdf: async (payload) => { window.__printed = payload; return { ok: true, path: 'C:/mock/out.pdf' }; },
+    // Records the base64 .docx package so the rich-mode suite can unzip it.
+    saveDocx: async (payload) => { window.__docx = payload; return { ok: true, path: 'C:/mock/out.docx' }; },
     fileExists: async () => ({ ok: true, exists: true }),
     revealFile: async () => ({ ok: true }),
     openExternal: async (url) => { window.__external.push(String(url)); return { ok: true }; },

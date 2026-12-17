@@ -20,6 +20,7 @@ import { schema, safeHref } from './schema.js';
 import { parseMarkdown } from './parse.js';
 import { serializeMarkdown } from './serialize.js';
 import { toPrintHTML } from './print.js';
+import { toDocx } from './docx.js';
 import { richCommands, editorKeymap, setLink, toggleTaskAt, findAncestor } from './commands.js';
 
 /* ------------------------------------------------------------------ *
@@ -258,5 +259,6 @@ export {
   parseMarkdown,
   serializeMarkdown,
   toPrintHTML,
+  toDocx,
   getStateInfo,
 };

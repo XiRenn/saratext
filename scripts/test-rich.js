@@ -14,7 +14,11 @@
  *        links never get a link mark,
  *     4. alignment: `<!-- align: ... -->` directives round-trip for
  *        paragraphs/headings (never inside fences), GFM `:---:` table
- *        columns round-trip, and the preview renders both the same way.
+ *        columns round-trip, and the preview renders both the same way,
+ *     4b. Word export: `toDocx` yields a valid stored-ZIP OOXML package
+ *        (every XML part well-formed) carrying headings, marks, alignment,
+ *        tables, numbering with start overrides, tasks, code and links,
+ *        with unsafe links never becoming relationships.
  *
  *   MODE SWITCHING
  *     4. Ctrl+Shift+R enters rich mode: source pane + gutter leave the
@@ -39,6 +43,8 @@
  *        and Save writes exactly that buffer,
  *    14. Print / Export PDF hands main a formatted HTML page (never raw
  *        markdown, never executable markup),
+ *   14b. Save as Word (.docx) hands main a base64 OOXML package that unzips
+ *        cleanly and carries the current buffer (rich-mode edits included),
  *    15. the status bar reports words in rich mode,
  *    16. Find from rich mode routes back to source mode,
  *    17. the document font scope applies to the paper typography,
@@ -53,6 +59,7 @@
 
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { launch, sleep } = require('./lib/cdp');
 
 const PORT = Number(process.env.PORT || 5199);
@@ -125,6 +132,89 @@ const ALIGN_TABLE = [
   '| :--- | :---: | ---: |',
   '| 1 | 2 | 3 |',
 ].join('\n');
+
+const DOCX_MD = [
+  '# Title & <stuff>',
+  '',
+  '## Section',
+  '',
+  '<!-- align: center -->',
+  'Centered **bold**, *italic*, `code`, ~~struck~~ and a [link](https://example.com/a?x=1&y=2).',
+  '',
+  '<!-- align: justify -->',
+  'Justified paragraph with a break  ',
+  'and continuation.',
+  '',
+  '> Quoted **text**',
+  '',
+  '- one',
+  '- two',
+  '  - nested',
+  '',
+  '1. first',
+  '2. second',
+  '',
+  'Lead-in paragraph.',
+  '',
+  '3. third',
+  '4. fourth',
+  '',
+  '- [x] done',
+  '- [ ] todo',
+  '',
+  '```js',
+  'const a = 1;',
+  '```',
+  '',
+  '| Left | Center | Right |',
+  '| :--- | :---: | ---: |',
+  '| a | b | c |',
+  '',
+  '---',
+  '',
+  '![alt text](missing.png)',
+  '',
+  '[js](javascript:window.__pwned=true)',
+].join('\n');
+
+/**
+ * Read a stored ZIP the way Word would: end-of-central-directory -> central
+ * headers -> local headers -> payload, verifying CRC-32 and sizes.
+ */
+function readZip(buf) {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return { entries: {}, bad: ['no EOCD'] };
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const entries = {};
+  const bad = [];
+  for (let i = 0; i < count; i++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) { bad.push('central header'); break; }
+    const method = buf.readUInt16LE(off + 10);
+    const crc = buf.readUInt32LE(off + 16);
+    const csize = buf.readUInt32LE(off + 20);
+    const usize = buf.readUInt32LE(off + 24);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.slice(off + 46, off + 46 + nameLen).toString('utf8');
+    if (buf.readUInt32LE(localOff) !== 0x04034b50) { bad.push(name + ': local header'); break; }
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const start = localOff + 30 + lNameLen + lExtraLen;
+    const data = buf.slice(start, start + usize);
+    if (method !== 0) bad.push(name + ': method ' + method);
+    if (csize !== usize) bad.push(name + ': size');
+    if (zlib.crc32(data) !== crc) bad.push(name + ': crc');
+    entries[name] = data.toString('utf8');
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return { entries, bad };
+}
 
 /* ------------------------------------------------------------------ *
  * Reporting
@@ -278,6 +368,12 @@ const line = (label, ok, detail = '') =>
     const prevFence = Markdown.render(${JSON.stringify(ALIGN_FENCE)});
     const prevTable = Markdown.render(${JSON.stringify(ALIGN_TABLE)});
     const prevThs = [...prevTable.querySelectorAll('th')].map((th) => th.style.textAlign);
+    // Word export: a real OOXML zip, handed back as base64 for the test to unzip.
+    const docxBytes = S.toDocx(${JSON.stringify(DOCX_MD)}, { title: 'Doc & Title', fontFamily: 'Georgia', fontSize: 16 });
+    let docxBin = '';
+    for (let i = 0; i < docxBytes.length; i += 0x8000) {
+      docxBin += String.fromCharCode.apply(null, docxBytes.subarray(i, i + 0x8000));
+    }
     return {
       stable: s1 === s2,
       canonical: s1 === ${JSON.stringify(MD)},
@@ -306,6 +402,7 @@ const line = (label, ok, detail = '') =>
           && !prevFence.querySelector('p'),
         previewTable: prevThs.join(),
       },
+      docxB64: btoa(docxBin),
     };
   })()`);
 
@@ -328,6 +425,54 @@ const line = (label, ok, detail = '') =>
     && al.printStyled && al.previewP === 'center' && al.previewH === 'right'
     && al.previewFenceHidden && al.previewTable === 'left,center,right',
     `directives round-trip, fence literal, table=${al.tAligns.join('/')}, preview=${al.previewP}/${al.previewH}, print styled`);
+
+  /* ---- .docx codec: unzip the package and inspect the XML parts ---- */
+
+  const docxZip = readZip(Buffer.from(codec.docxB64, 'base64'));
+  const dz = docxZip.entries;
+  const docXml = dz['word/document.xml'] || '';
+  const stylesXml = dz['word/styles.xml'] || '';
+  const numberingXml = dz['word/numbering.xml'] || '';
+  const relsXml = dz['word/_rels/document.xml.rels'] || '';
+  const docxRequired = ['[Content_Types].xml', '_rels/.rels', 'docProps/core.xml',
+    'word/document.xml', 'word/styles.xml', 'word/numbering.xml', 'word/_rels/document.xml.rels'];
+  const xmlErrors = await ev(`(() => {
+    const parts = ${JSON.stringify(dz)};
+    const parser = new DOMParser();
+    const bad = [];
+    for (const name of Object.keys(parts)) {
+      if (!/\\.(xml|rels)$/.test(name)) continue;
+      const d = parser.parseFromString(parts[name], 'application/xml');
+      if (d.getElementsByTagName('parsererror').length) bad.push(name);
+    }
+    return bad;
+  })()`);
+
+  const docxOk = docxZip.bad.length === 0
+    && xmlErrors.length === 0
+    && docxRequired.every((n) => typeof dz[n] === 'string' && dz[n].length > 0)
+    && /<w:pStyle w:val="Heading1"\/>/.test(docXml)
+    && /<w:pStyle w:val="Heading2"\/>/.test(docXml)
+    && /Title &amp; &lt;stuff&gt;/.test(docXml)
+    && /<w:b\/>/.test(docXml) && /<w:i\/>/.test(docXml) && /<w:strike\/>/.test(docXml)
+    && /<w:jc w:val="center"\/>/.test(docXml) && /<w:jc w:val="both"\/>/.test(docXml)
+    && (docXml.match(/<w:hyperlink /g) || []).length === 1
+    && /Target="https:\/\/example\.com\/a\?x=1&amp;y=2" TargetMode="External"/.test(relsXml)
+    && !/javascript:/i.test(relsXml)
+    && /<w:tbl>/.test(docXml) && /<w:gridCol /.test(docXml)
+    && /<w:shd w:val="clear" w:color="auto" w:fill="F2F4F8"\/>/.test(docXml)
+    && /<w:num w:numId="2">/.test(numberingXml)
+    && /<w:num w:numId="3"><w:abstractNumId w:val="1"\/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"\/>/.test(numberingXml)
+    && /\u2611/.test(docXml) && /\u2610/.test(docXml)
+    && /<w:pStyle w:val="CodeBlock"\/>/.test(docXml)
+    && /w:styleId="CodeBlock"/.test(stylesXml)
+    && /w:ascii="Georgia"/.test(stylesXml) && /<w:sz w:val="24"\/>/.test(stylesXml)
+    && /\[alt text\]/.test(docXml);
+
+  line('docx', docxOk,
+    docxOk
+      ? `${Object.keys(dz).length} parts, valid zip + XML, h1/h2, marks, alignment, table, numbering start=3, tasks, code, link`
+      : `zip=${JSON.stringify(docxZip.bad)} xml=${JSON.stringify(xmlErrors)} parts=${Object.keys(dz).join(',')}`);
 
   /* ================================================================ *
    * 4. Enter rich mode with the real shortcut
@@ -664,6 +809,38 @@ const line = (label, ok, detail = '') =>
     printed ? `${printed.len} bytes, h1/table/strong rendered, suggested "${printed.name}"` : 'no print payload');
 
   /* ================================================================ *
+   * 14b. Save as Word (.docx) payload
+   * ================================================================ */
+
+  await ev(`(async () => {
+    window.__docx = null;
+    await Commands.run('file.docx');
+    await new Promise((r) => setTimeout(r, 250));
+    return true;
+  })()`);
+
+  const uiDocx = await ev(`(() => {
+    const p = window.__docx;
+    return p ? { base64: p.base64, name: p.suggestedName } : null;
+  })()`);
+  let uiDocxOk = false;
+  let uiDocxDetail = 'no docx payload';
+  if (uiDocx) {
+    const zip = readZip(Buffer.from(uiDocx.base64, 'base64'));
+    const xml = zip.entries['word/document.xml'] || '';
+    uiDocxOk = zip.bad.length === 0
+      && /\.docx$/.test(uiDocx.name || '')
+      && /<w:t xml:space="preserve">SaraText<\/w:t>/.test(xml)
+      && /Intro \(edited\)/.test(xml)
+      && !xml.includes('## Lists')
+      && /<w:tbl>/.test(xml);
+    uiDocxDetail = uiDocxOk
+      ? `suggested "${uiDocx.name}", ${xml.length} chars of document.xml, zip ok`
+      : `suggested "${uiDocx.name}", bad=${JSON.stringify(zip.bad)}, hasHeading=${/<w:t xml:space="preserve">SaraText<\/w:t>/.test(xml)}`;
+  }
+  line('docx-save', uiDocxOk, uiDocxDetail);
+
+  /* ================================================================ *
    * 16. Find from rich mode routes to source
    * ================================================================ */
 
@@ -788,6 +965,7 @@ const line = (label, ok, detail = '') =>
     return {
       accelRich: Commands.get('view.toggleRich').accel,
       accelPrint: Commands.get('file.print').accel,
+      accelDocx: Commands.get('file.docx').accel,
       accelBold: Commands.get('format.bold').accel,
       alignAccels: ['alignLeft', 'alignCenter', 'alignRight', 'alignJustify']
         .map((n) => (Commands.get('format.' + n) || {}).accel || null),
@@ -795,23 +973,27 @@ const line = (label, ok, detail = '') =>
       formatHasAlign: menuIds ? menuIds.items.includes('format.alignCenter') : false,
       viewHasRich: viewMenu ? viewMenu.items.includes('view.toggleRich') : false,
       fileHasPrint: fileMenu ? fileMenu.items.includes('file.print') : false,
+      fileHasDocx: fileMenu ? fileMenu.items.includes('file.docx') : false,
       richCtx: richCtx.length,
       richCtxBold: richCtx.includes('format.bold'),
       richCtxAlign: richCtx.includes('format.alignJustify'),
+      richCtxDocx: richCtx.includes('file.docx'),
       inRich, inSource,
     };
   })()`);
 
   line('wiring', wiring.accelRich === 'ctrl+shift+r' && wiring.accelPrint === 'ctrl+shift+p'
+    && wiring.accelDocx === 'ctrl+shift+w'
     && wiring.accelBold === 'ctrl+b'
     && wiring.alignAccels.join() === 'ctrl+l,ctrl+e,ctrl+r,ctrl+j'
     && wiring.formatMenu >= 20 && wiring.formatHasAlign && wiring.viewHasRich && wiring.fileHasPrint
+    && wiring.fileHasDocx && wiring.richCtxDocx
     && wiring.richCtxBold && wiring.richCtxAlign && wiring.richCtx >= 20
     && wiring.inRich.boldEnabled && !wiring.inRich.deleteLineEnabled
     && !wiring.inRich.goToLineEnabled && !wiring.inRich.trimEnabled
     && !wiring.inSource.boldEnabled && wiring.inSource.deleteLineEnabled
     && wiring.inSource.goToLineEnabled,
-    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; source-only commands greyed in rich mode`);
+    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; docx=${wiring.accelDocx}; source-only commands greyed in rich mode`);
 
   /* ================================================================ *
    * 19. Console health

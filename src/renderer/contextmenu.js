@@ -420,12 +420,12 @@ const ContextMenu = (() => {
     'format.blockquote', 'format.codeBlock', 'format.horizontalRule', '-',
     'format.table', '-',
     '#View', '-',
-    'view.toggleRich', 'file.print', 'view.font',
+    'view.toggleRich', 'file.print', 'file.docx', 'view.font',
   ], { test: '.richPane' });
 
   register('app', [
     'file.new', 'file.open', '-',
-    'file.save', 'file.saveAs', '-',
+    'file.save', 'file.saveAs', 'file.docx', '-',
     'file.close', 'file.reopenClosed', '-',
     'search.find', 'search.goToLine', '-',
     'view.zoomIn', 'view.zoomOut', 'view.zoomReset', '-',

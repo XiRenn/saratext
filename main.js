@@ -591,6 +591,38 @@ function registerIPC() {
     }
   });
 
+  /**
+   * Save as Word (.docx).
+   *
+   * The renderer converts the active buffer into an OOXML package (a ZIP
+   * of XML parts, built by rich-src/docx.js) and hands it over as base64.
+   * Main only picks a path and writes the bytes - the markdown and rich
+   * document model never enter the main process.
+   */
+  ipcMain.handle('file:save-docx', async (_e, payload = {}) => {
+    const base64 = typeof payload.base64 === 'string' ? payload.base64 : '';
+    if (!base64) return { ok: false, error: 'Nothing to save' };
+
+    let suggested = String(payload.suggestedName || 'document.docx').replace(/[\\/:*?"<>|]/g, '_');
+    if (!/\.docx$/i.test(suggested)) suggested += '.docx';
+
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Save as Word Document',
+      defaultPath: suggested,
+      filters: [{ name: 'Word Document', extensions: ['docx'] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+
+    try {
+      const data = Buffer.from(base64, 'base64');
+      if (!data.length) return { ok: false, error: 'Nothing to save' };
+      await atomicWrite(result.filePath, data);
+      return { ok: true, path: result.filePath };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
   /** Confirmations driven from the renderer's unsaved-changes guard. */
   ipcMain.handle('dialog:confirm', async (_e, opts = {}) => {
     const { message, detail, buttons = ['Save', "Don't Save", 'Cancel'], defaultId = 0, cancelId = 2 } = opts;

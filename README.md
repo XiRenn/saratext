@@ -52,7 +52,11 @@ to canonical markdown, and leaving it refreshes the textarea. Source mode is
 untouched, so the gutter, line numbers, find/replace and line operations keep
 working exactly as before. The Font dialog gains a **Document font** scope for
 the paper typography. `Ctrl+Shift+P` prints or exports the formatted document
-to PDF (always light paper, independent of the app theme).
+to PDF (always light paper, independent of the app theme), and `Ctrl+Shift+W`
+saves it as a real Word `.docx` file: headings become Word Heading styles (the
+navigation pane works), lists and task lists become Word lists, tables keep
+their column alignment, links stay clickable, paragraph alignment carries over,
+and the Document font becomes the package's default font.
 
 **Markdown preview** — `Ctrl+Shift+M` splits the pane and renders the document
 side by side; `Ctrl+Shift+E` gives the preview the whole window. Headings (ATX
@@ -91,6 +95,7 @@ fullscreen, custom dark-theme menu bar, native unsaved-changes guards.
 | `Ctrl+S` | Save |
 | `Ctrl+Shift+S` | Save As |
 | `Ctrl+Shift+P` | Print / Export PDF |
+| `Ctrl+Shift+W` | Save as Word (.docx) |
 | `Ctrl+W` | Close tab |
 | `Ctrl+Shift+T` | Reopen closed tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
@@ -169,7 +174,7 @@ rich mode switches to source first.
 
 ```
 main.js                  Window lifecycle, filesystem access, dialogs,
-                         print-to-PDF, global hotkey, autosave storage, close guard
+                         print-to-PDF, .docx writing, global hotkey, autosave storage, close guard
 preload.js               contextBridge — the renderer's only privileged surface
 rich-src/                Rich-text engine source (bundled, not loaded directly)
   schema.js              ProseMirror schema mirroring the markdown subset
@@ -177,6 +182,8 @@ rich-src/                Rich-text engine source (bundled, not loaded directly)
   serialize.js           rich doc -> canonical markdown
   commands.js            formatting commands, list/table/link/task logic, keymap
   print.js               formatted HTML page for PDF export
+  docx.js                markdown -> OOXML package (document.xml, styles, numbering, rels)
+  zip.js                 minimal stored-ZIP writer for the .docx package (CRC-32, no deps)
   index.js               createEditor() + public SaraRich surface
 src/
   index.html             App shell and markup
@@ -211,7 +218,7 @@ scripts/
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, PDF + .docx export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -267,6 +274,22 @@ the main process loads it in an offscreen window with JavaScript disabled and
 calls `printToPDF`. Raw HTML in a document is text (markdown-it runs with
 `html: false`) and `javascript:` / `data:` links never receive a link mark, so
 the exported page is inert.
+
+**Word export is a real OOXML package.** `toDocx` walks the same parsed
+document and emits WordprocessingML: `document.xml`, `styles.xml` (built-in
+Heading 1–6 styles so Word's navigation pane works, a `CodeBlock` style and a
+`Hyperlink` character style), `numbering.xml` (one `numId` per ordered list so
+its `start` survives; nesting uses `ilvl`), and hyperlink relationships. The
+parts are wrapped by `zip.js`, a small stored-ZIP (method 0) writer with its own
+CRC-32 — the renderer has no zlib, and Word opens uncompressed packages fine.
+The renderer hands the bytes to main as base64; main only shows the save dialog
+and writes the file, like PDF export. Mapping notes: paragraph/heading
+alignment becomes `<w:jc>` (`justify` → `both`), GFM table column alignment
+becomes cell alignment, task items get a `☐`/`☑` glyph with checked text struck
+through, images export as their placeholder label, and only `safeHref`-approved
+links become hyperlink relationships — a `javascript:` link exports as plain
+text. The export never changes the open document: the markdown buffer stays the
+source of truth, so a `.docx` is a snapshot, not a new tab.
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a
@@ -436,7 +459,7 @@ npm run test:menu          # menu bar: every dropdown, every item, layering, key
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
 npm run test:preview       # markdown rendering, layout modes, link routing
-npm run test:rich          # rich mode: round-trip codec, alignment, editing, save, PDF payload
+npm run test:rich          # rich mode: round-trip codec, alignment, editing, save, PDF + .docx payloads
 ```
 
 The suites are self-contained: the browser ones start their own copy of
