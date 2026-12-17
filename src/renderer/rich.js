@@ -84,6 +84,10 @@ const Rich = (() => {
     task: (info) => info.lists.task,
     quote: (info) => info.quote,
     codeBlock: (info) => info.block === 'codeBlock',
+    alignLeft: (info) => info.align === 'left',
+    alignCenter: (info) => info.align === 'center',
+    alignRight: (info) => info.align === 'right',
+    alignJustify: (info) => info.align === 'justify',
   };
 
   function applyState(info) {
@@ -93,6 +97,12 @@ const Rich = (() => {
         const on = test ? Boolean(test(info)) : false;
         btn.classList.toggle('ribbon__btn--active', on);
         btn.setAttribute('aria-pressed', String(on));
+      }
+
+      // Alignment only exists for top-level paragraphs/headings and table
+      // columns; elsewhere the four buttons grey out instead of no-oping.
+      for (const btn of els.ribbon.querySelectorAll('[data-cmd^="format.align"]')) {
+        btn.disabled = !info.alignable;
       }
 
       const undoBtn = els.ribbon.querySelector('[data-cmd="edit.undo"]');
@@ -121,6 +131,7 @@ const Rich = (() => {
     const redoBtn = els.ribbon.querySelector('[data-cmd="edit.redo"]');
     if (undoBtn) undoBtn.disabled = true;
     if (redoBtn) redoBtn.disabled = true;
+    for (const btn of els.ribbon.querySelectorAll('[data-cmd^="format.align"]')) btn.disabled = false;
     if (els.blockSelect) els.blockSelect.value = 'format.paragraph';
   }
 

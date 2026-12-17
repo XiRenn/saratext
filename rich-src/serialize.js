@@ -6,7 +6,10 @@
  * The output style is fixed so a round trip is stable: `**` for bold, `*`
  * for italic, `~~` for strike, `-` for bullets, sequential `1.` numbering,
  * `- [ ]` / `- [x]` for tasks, fenced code with a backtick fence longer
- * than any run inside the block, and GFM tables with a `---` header rule.
+ * than any run inside the block, and GFM tables with a `---` header rule
+ * (or `:---` / `:---:` / `---:` when a column is aligned). A top-level
+ * aligned paragraph or heading is preceded by its own `<!-- align: ... -->`
+ * directive line.
  * The regression suite asserts that parse(serialize(doc)) serializes to the
  * same string, which is what stops a mode switch from rewriting the file.
  */
@@ -195,14 +198,21 @@ function serializeListItem(item, marker, indentWidth, opts) {
 
 function serializeTable(node) {
   const rows = [];
+  const aligns = [];
+  let rowIndex = 0;
   node.forEach((row) => {
     const cells = [];
     row.forEach((cell) => {
+      if (rowIndex === 0) {
+        const a = cell.attrs.align;
+        aligns.push(a === 'left' || a === 'center' || a === 'right' ? a : null);
+      }
       const parts = [];
       cell.forEach((p) => parts.push(serializeInline(p, { table: true }).replace(/\n/g, ' ')));
       cells.push(parts.join(' ').trim());
     });
     rows.push(cells);
+    rowIndex++;
   });
   if (!rows.length) return '';
 
@@ -216,11 +226,22 @@ function serializeTable(node) {
   const lines = [];
   const header = pad(rows[0]);
   lines.push('| ' + header.join(' | ') + ' |');
-  lines.push('| ' + header.map(() => '---').join(' | ') + ' |');
+  const rule = [];
+  for (let c = 0; c < cols; c++) {
+    const a = aligns[c] || null;
+    rule.push(a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---');
+  }
+  lines.push('| ' + rule.join(' | ') + ' |');
   for (let r = 1; r < rows.length; r++) {
     lines.push('| ' + pad(rows[r]).join(' | ') + ' |');
   }
   return lines.join('\n');
+}
+
+/** The `<!-- align: ... -->` line for an aligned block, or ''. */
+function alignDirective(node) {
+  const a = node.attrs && node.attrs.align;
+  return a === 'center' || a === 'right' || a === 'justify' ? `<!-- align: ${a} -->` : '';
 }
 
 function serializeBlock(node, opts) {
@@ -256,9 +277,20 @@ function serializeBlock(node, opts) {
 
 function serializeChildren(parent, opts) {
   const parts = [];
+  // Alignment directives are a top-level convention only: inside a quote
+  // or a list item a paragraph's align attr is not representable.
+  const top = parent.type.name === 'doc';
   parent.forEach((child) => {
-    const text = serializeBlock(child, opts);
-    if (text !== '' || child.type.name === 'paragraph') parts.push(text);
+    let text = serializeBlock(child, opts);
+    if (text !== '') {
+      if (top) {
+        const directive = alignDirective(child);
+        if (directive) text = directive + '\n' + text;
+      }
+      parts.push(text);
+    } else if (child.type.name === 'paragraph') {
+      parts.push(text);
+    }
   });
   return parts.join('\n\n');
 }

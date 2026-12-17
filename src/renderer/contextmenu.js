@@ -415,6 +415,7 @@ const ContextMenu = (() => {
     '#Format', '-',
     'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
     'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
+    'format.alignLeft', 'format.alignCenter', 'format.alignRight', 'format.alignJustify', '-',
     'format.bulletList', 'format.orderedList', 'format.taskList', '-',
     'format.blockquote', 'format.codeBlock', 'format.horizontalRule', '-',
     'format.table', '-',

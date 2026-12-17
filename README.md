@@ -43,7 +43,10 @@ renders at 18.7px.
 WYSIWYG "paper" page with a formatting ribbon: headings, bold/italic/strikethrough,
 inline code, links, bulleted/numbered/task lists, blockquotes, code blocks,
 tables and horizontal rules, with Word-style shortcuts (`Ctrl+B`, `Ctrl+I`,
-`Ctrl+Alt+1/2/3`, `Ctrl+K`). The rich view is a second lens on the same
+`Ctrl+Alt+1/2/3`, `Ctrl+K`). Paragraphs and headings can be aligned left,
+centered, right or justified (`Ctrl+L` / `E` / `R` / `J`, ribbon icons, Format
+menu); inside a table the same buttons align the whole column through GFM's
+`:---` / `:---:` / `---:` markers. The rich view is a second lens on the same
 markdown buffer — entering it parses the markdown, every edit serializes back
 to canonical markdown, and leaving it refreshes the textarea. Source mode is
 untouched, so the gutter, line numbers, find/replace and line operations keep
@@ -143,6 +146,7 @@ all scoped to the current selection.
 | `Ctrl+K` | Insert link |
 | `Ctrl+Alt+0` | Paragraph |
 | `Ctrl+Alt+1` / `2` / `3` | Heading 1 / 2 / 3 |
+| `Ctrl+L` / `E` / `R` / `J` | Align left / center / right / justify (paragraph, heading, or table column) |
 | `Tab` / `Shift+Tab` | Nest / un-nest list item, next table cell, indent code |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo through the rich history |
 | `Ctrl+Click` a link | Open it (web links go to the browser) |
@@ -207,7 +211,7 @@ scripts/
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, editing, export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -235,6 +239,27 @@ esbuild into `src/vendor/rich.bundle.js` — a classic script exposing one globa
 `script-src 'self'` CSP, and no runtime dependency ships. The serializer emits
 one canonical markdown style (so a mode switch never churns the file), and the
 regression suite asserts parse → serialize → parse is idempotent.
+
+**Alignment lives in the markdown.** Markdown has no syntax for paragraph
+alignment, so the rich view stores it in-band as an own-line HTML comment
+directly before the block:
+
+```markdown
+<!-- align: center -->
+Centered paragraph
+
+<!-- align: right -->
+## Right-aligned heading
+```
+
+It is invisible in other markdown renderers, readable in source mode, and
+round-trips canonically (`left` is the default and writes nothing). Only
+top-level paragraphs and headings are alignable — list items, quotes and code
+blocks have no representation for it, so the ribbon buttons grey out there.
+Table columns use GFM's native `:---` / `:---:` / `---:` delimiter syntax
+instead; the preview renderer (`markdown.js`) understands both forms, so the
+split/preview pane shows the same alignment without ever displaying the
+directive. A directive inside a fenced code block is left as literal code.
 
 **Printing renders a standalone page.** `toPrintHTML` serializes the rich
 document with the same schema into a self-contained light "paper" HTML page;
@@ -411,7 +436,7 @@ npm run test:menu          # menu bar: every dropdown, every item, layering, key
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
 npm run test:preview       # markdown rendering, layout modes, link routing
-npm run test:rich          # rich mode: round-trip codec, editing, save, PDF payload
+npm run test:rich          # rich mode: round-trip codec, alignment, editing, save, PDF payload
 ```
 
 The suites are self-contained: the browser ones start their own copy of

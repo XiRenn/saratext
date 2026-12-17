@@ -20,7 +20,7 @@ import { schema, safeHref } from './schema.js';
 import { parseMarkdown } from './parse.js';
 import { serializeMarkdown } from './serialize.js';
 import { toPrintHTML } from './print.js';
-import { richCommands, editorKeymap, setLink, toggleTaskAt } from './commands.js';
+import { richCommands, editorKeymap, setLink, toggleTaskAt, findAncestor } from './commands.js';
 
 /* ------------------------------------------------------------------ *
  * State snapshot for the ribbon + status bar
@@ -55,6 +55,24 @@ function getStateInfo(state) {
     if (n.type.name === 'blockquote') quote = true;
   }
 
+  // Alignment: top-level paragraph/heading, or the table column the caret
+  // sits in. Anything else (list item, quote, code) is not alignable.
+  let align = null;
+  let alignable = false;
+  if (isInTable(state)) {
+    const cell = findAncestor(state, 'table_cell') || findAncestor(state, 'table_header');
+    if (cell) {
+      align = cell.node.attrs.align || 'left';
+      alignable = true;
+    }
+  } else if ($from.depth === 1) {
+    const p = $from.parent;
+    if (p.type.name === 'paragraph' || p.type.name === 'heading') {
+      align = p.attrs.align || 'left';
+      alignable = true;
+    }
+  }
+
   return {
     marks: {
       strong: markActive('strong'),
@@ -66,6 +84,8 @@ function getStateInfo(state) {
     block,
     lists,
     quote,
+    align,
+    alignable,
     inTable: isInTable(state),
     canUndo: undoDepth(state) > 0,
     canRedo: redoDepth(state) > 0,

@@ -1099,6 +1099,7 @@
         '  Ctrl+B / Ctrl+I   Bold / italic       Ctrl+Shift+X  Strikethrough',
         '  Ctrl+K            Link                Ctrl+Alt+0    Paragraph',
         '  Ctrl+Alt+1/2/3    Heading 1 / 2 / 3',
+        '  Ctrl+L / E / R / J  Align left / center / right / justify',
         '  Tab / Shift+Tab   Nest / un-nest list, next table cell',
         '',
         'MOUSE',
@@ -1199,7 +1200,8 @@
     const hasSelection = () => (isRichMode()
       ? Boolean(Rich.controller && Rich.controller.hasSelection())
       : Editor.getSelection().text.length > 0);
-    const richInfo = () => Rich.getStateInfo() || { marks: {}, lists: {}, quote: false, block: 'paragraph' };
+    const richInfo = () => Rich.getStateInfo()
+      || { marks: {}, lists: {}, quote: false, block: 'paragraph', align: null, alignable: false };
 
     /* -- File ------------------------------------------------------- */
     C.register({ id: 'file.new', label: 'New', accel: 'ctrl+n', category: 'File',
@@ -1378,6 +1380,13 @@
     fmt('heading2', 'Heading 2', 'ctrl+alt+2', 'heading2', (i) => i.block === 'heading2');
     fmt('heading3', 'Heading 3', 'ctrl+alt+3', 'heading3', (i) => i.block === 'heading3');
 
+    // Alignment: top-level paragraph/heading, or the table column(s) the
+    // caret is in. Word's Ctrl+L / E / R / J.
+    fmt('alignLeft', 'Align Left', 'ctrl+l', 'alignLeft', (i) => i.align === 'left');
+    fmt('alignCenter', 'Align Center', 'ctrl+e', 'alignCenter', (i) => i.align === 'center');
+    fmt('alignRight', 'Align Right', 'ctrl+r', 'alignRight', (i) => i.align === 'right');
+    fmt('alignJustify', 'Justify', 'ctrl+j', 'alignJustify', (i) => i.align === 'justify');
+
     fmt('bulletList', 'Bulleted List', null, 'bulletList', (i) => i.lists.bullet);
     fmt('orderedList', 'Numbered List', null, 'orderedList', (i) => i.lists.ordered);
     fmt('taskList', 'Task List', null, 'taskList', (i) => i.lists.task);
@@ -1488,6 +1497,7 @@
     C.menu('Format', [
       'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
       'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
+      'format.alignLeft', 'format.alignCenter', 'format.alignRight', 'format.alignJustify', '-',
       'format.bulletList', 'format.orderedList', 'format.taskList', '-',
       'format.blockquote', 'format.codeBlock', 'format.horizontalRule', '-',
       'format.table', 'format.tableAddRow', 'format.tableAddCol',

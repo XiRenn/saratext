@@ -11,7 +11,10 @@
  *     2. task lists parse to task_item nodes with the right checked state,
  *        and a mixed list keeps both item kinds,
  *     3. hostile input stays inert: raw HTML is text, javascript:/data:
- *        links never get a link mark.
+ *        links never get a link mark,
+ *     4. alignment: `<!-- align: ... -->` directives round-trip for
+ *        paragraphs/headings (never inside fences), GFM `:---:` table
+ *        columns round-trip, and the preview renders both the same way.
  *
  *   MODE SWITCHING
  *     4. Ctrl+Shift+R enters rich mode: source pane + gutter leave the
@@ -24,9 +27,11 @@
  *     7. ribbon Bold formats the selection and the markdown buffer updates,
  *     8. Ctrl+B formats from the keyboard,
  *     9. the block-style select switches paragraph -> heading -> paragraph,
- *    10. list commands build bullet / task lists; clicking the task box
+ *    9b. alignment: ribbon Center writes the directive and Ctrl+L clears it,
+ *   10. list commands build bullet / task lists; clicking the task box
  *        toggles checked state and writes `- [x]`,
- *    11. table insert / add row / delete work and round-trip to GFM,
+ *   11. table insert / add row / delete work and round-trip to GFM,
+ *   11b. table column alignment writes GFM `:---:` into the delimiter row,
  *    12. undo / redo go through the rich history, not the browser's.
  *
  *   PIPELINE
@@ -97,6 +102,28 @@ const HOSTILE = [
   '[safe](https://example.com)',
   '[js](javascript:window.__pwned=true)',
   '[data](data:text/html,<script>alert(1)</script>)',
+].join('\n');
+
+const ALIGNED = [
+  '<!-- align: center -->',
+  'Centered line',
+  '',
+  'Plain line',
+  '',
+  '<!-- align: right -->',
+  '## Right heading',
+].join('\n');
+
+const ALIGN_FENCE = [
+  '```',
+  '<!-- align: center -->',
+  '```',
+].join('\n');
+
+const ALIGN_TABLE = [
+  '| a | b | c |',
+  '| :--- | :---: | ---: |',
+  '| 1 | 2 | 3 |',
 ].join('\n');
 
 /* ------------------------------------------------------------------ *
@@ -231,6 +258,26 @@ const line = (label, ok, detail = '') =>
       }
     });
     const printHtml = S.toPrintHTML(${JSON.stringify(HOSTILE)}, { title: 'x' });
+    // Alignment: directive before paragraph/heading, fence stays literal,
+    // table columns use GFM colons, and the preview agrees with the engine.
+    const a1 = S.serializeMarkdown(S.parseMarkdown(${JSON.stringify(ALIGNED)}));
+    const a2 = S.serializeMarkdown(S.parseMarkdown(a1));
+    const aDoc = S.parseMarkdown(${JSON.stringify(ALIGNED)});
+    const aBlocks = aDoc.content.content;
+    const fence1 = S.serializeMarkdown(S.parseMarkdown(${JSON.stringify(ALIGN_FENCE)}));
+    const fenceDoc = S.parseMarkdown(${JSON.stringify(ALIGN_FENCE)});
+    const t1 = S.serializeMarkdown(S.parseMarkdown(${JSON.stringify(ALIGN_TABLE)}));
+    const t2 = S.serializeMarkdown(S.parseMarkdown(t1));
+    const tDoc = S.parseMarkdown(${JSON.stringify(ALIGN_TABLE)});
+    const tAligns = [];
+    tDoc.firstChild.firstChild.forEach((c) => tAligns.push(c.attrs.align));
+    const printAligned = S.toPrintHTML(${JSON.stringify(ALIGNED)}, { title: 'x' });
+    const prevFrag = Markdown.render(${JSON.stringify(ALIGNED)});
+    const prevP = prevFrag.querySelector('p');
+    const prevH = prevFrag.querySelector('h2');
+    const prevFence = Markdown.render(${JSON.stringify(ALIGN_FENCE)});
+    const prevTable = Markdown.render(${JSON.stringify(ALIGN_TABLE)});
+    const prevThs = [...prevTable.querySelectorAll('th')].map((th) => th.style.textAlign);
     return {
       stable: s1 === s2,
       canonical: s1 === ${JSON.stringify(MD)},
@@ -243,6 +290,22 @@ const line = (label, ok, detail = '') =>
       printHasScript: /<script/i.test(printHtml),
       printHasHeading: /<h1/i.test(printHtml),
       safeNull: S.safeHref('javascript:alert(1)') === null,
+      align: {
+        same: a1 === ${JSON.stringify(ALIGNED)},
+        stable: a1 === a2,
+        blockAligns: aBlocks.map((b) => b.attrs.align || null),
+        fenceSame: fence1 === ${JSON.stringify(ALIGN_FENCE)},
+        fenceType: fenceDoc.firstChild.type.name,
+        tableSame: t1 === ${JSON.stringify(ALIGN_TABLE)} && t1 === t2,
+        tAligns,
+        printStyled: /<p style="text-align: center;?">/.test(printAligned)
+          && /<h2 style="text-align: right;?">/.test(printAligned),
+        previewP: prevP ? prevP.style.textAlign : null,
+        previewH: prevH ? prevH.style.textAlign : null,
+        previewFenceHidden: prevFence.querySelector('pre').textContent.includes('<!-- align: center -->')
+          && !prevFence.querySelector('p'),
+        previewTable: prevThs.join(),
+      },
     };
   })()`);
 
@@ -257,6 +320,14 @@ const line = (label, ok, detail = '') =>
   line('safety', codec.links === 1 && codec.jsLinks === 0 && codec.safeNull
     && !codec.printHasScript && codec.printHasHeading,
     `${codec.links} live link, ${codec.jsLinks} dangerous links, print html inert`);
+
+  const al = codec.align;
+  line('align', al.same && al.stable && al.blockAligns.join() === 'center,,right'
+    && al.fenceSame && al.fenceType === 'code_block'
+    && al.tableSame && al.tAligns.join() === 'left,center,right'
+    && al.printStyled && al.previewP === 'center' && al.previewH === 'right'
+    && al.previewFenceHidden && al.previewTable === 'left,center,right',
+    `directives round-trip, fence literal, table=${al.tAligns.join('/')}, preview=${al.previewP}/${al.previewH}, print styled`);
 
   /* ================================================================ *
    * 4. Enter rich mode with the real shortcut
@@ -387,6 +458,43 @@ const line = (label, ok, detail = '') =>
     `h2=${asHeading.count} with Intro, then back to paragraph (${backToP.count} p)`);
 
   /* ================================================================ *
+   * 9b. Alignment: ribbon center, Ctrl+L back to left
+   * ================================================================ */
+
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.alignCenter"]');
+  await sleep(240);
+  const centered = await ev(`(() => {
+    const p = document.querySelector('.richDoc p');
+    const btn = document.querySelector('[data-cmd="format.alignCenter"]');
+    return {
+      dom: p ? p.style.textAlign : null,
+      computed: p ? getComputedStyle(p).textAlign : null,
+      md: Docs.active().text,
+      active: btn.classList.contains('ribbon__btn--active'),
+    };
+  })()`);
+
+  await ev(`window.__sel('Intro')`);
+  await press('l', 'KeyL', 76, 2);   // Ctrl+L -> align left
+  await sleep(240);
+  const leftAligned = await ev(`(() => {
+    const p = document.querySelector('.richDoc p');
+    return {
+      dom: p ? p.style.textAlign : null,
+      md: Docs.active().text,
+      active: document.querySelector('[data-cmd="format.alignLeft"]').classList.contains('ribbon__btn--active'),
+      centerActive: document.querySelector('[data-cmd="format.alignCenter"]').classList.contains('ribbon__btn--active'),
+    };
+  })()`);
+
+  line('align', centered.dom === 'center' && centered.computed === 'center' && centered.active
+    && /<!-- align: center -->\nIntro/.test(centered.md)
+    && leftAligned.dom === '' && leftAligned.active && !leftAligned.centerActive
+    && !/<!-- align: center -->/.test(leftAligned.md),
+    `center -> style "${centered.dom}" (directive written), Ctrl+L -> back to left`);
+
+  /* ================================================================ *
    * 10. Lists + task checkbox
    * ================================================================ */
 
@@ -462,6 +570,31 @@ const line = (label, ok, detail = '') =>
     && /\| --- \| --- \| --- \|/.test(table1.md)
     && table3 === 1 && table4 === 2 && table5 === 1,
     `inserted 3x3 (tables=${table1.tables}), add row -> ${table2.rows}, delete -> ${table3}, undo -> ${table4}, redo -> ${table5}`);
+
+  /* ================================================================ *
+   * 11b. Table column alignment (GFM colons)
+   * ================================================================ */
+
+  await ev(`Commands.run('format.table')`);
+  await sleep(220);
+  await ev(`Commands.run('format.alignCenter')`);
+  await sleep(240);
+  const tableAligned = await ev(`(() => {
+    const tables = [...document.querySelectorAll('.richDoc table')];
+    const th = tables[0] ? tables[0].querySelector('th') : null;
+    return {
+      tables: tables.length,
+      thAlign: th ? th.style.textAlign : null,
+      active: document.querySelector('[data-cmd="format.alignCenter"]').classList.contains('ribbon__btn--active'),
+      md: Docs.active().text,
+    };
+  })()`);
+  await ev(`Commands.run('format.tableDelete')`);
+  await sleep(220);
+
+  line('table-align', tableAligned.tables === 2 && tableAligned.thAlign === 'center'
+    && tableAligned.active && /\| :---: \| --- \| --- \|/.test(tableAligned.md),
+    `column 0 -> "${tableAligned.thAlign}" (GFM ":---:" written), others stay default`);
 
   /* ================================================================ *
    * 13. Sync + save use the serialized markdown
@@ -656,24 +789,29 @@ const line = (label, ok, detail = '') =>
       accelRich: Commands.get('view.toggleRich').accel,
       accelPrint: Commands.get('file.print').accel,
       accelBold: Commands.get('format.bold').accel,
+      alignAccels: ['alignLeft', 'alignCenter', 'alignRight', 'alignJustify']
+        .map((n) => (Commands.get('format.' + n) || {}).accel || null),
       formatMenu: menuIds ? menuIds.items.length : 0,
+      formatHasAlign: menuIds ? menuIds.items.includes('format.alignCenter') : false,
       viewHasRich: viewMenu ? viewMenu.items.includes('view.toggleRich') : false,
       fileHasPrint: fileMenu ? fileMenu.items.includes('file.print') : false,
       richCtx: richCtx.length,
       richCtxBold: richCtx.includes('format.bold'),
+      richCtxAlign: richCtx.includes('format.alignJustify'),
       inRich, inSource,
     };
   })()`);
 
   line('wiring', wiring.accelRich === 'ctrl+shift+r' && wiring.accelPrint === 'ctrl+shift+p'
     && wiring.accelBold === 'ctrl+b'
-    && wiring.formatMenu >= 20 && wiring.viewHasRich && wiring.fileHasPrint
-    && wiring.richCtxBold && wiring.richCtx >= 20
+    && wiring.alignAccels.join() === 'ctrl+l,ctrl+e,ctrl+r,ctrl+j'
+    && wiring.formatMenu >= 20 && wiring.formatHasAlign && wiring.viewHasRich && wiring.fileHasPrint
+    && wiring.richCtxBold && wiring.richCtxAlign && wiring.richCtx >= 20
     && wiring.inRich.boldEnabled && !wiring.inRich.deleteLineEnabled
     && !wiring.inRich.goToLineEnabled && !wiring.inRich.trimEnabled
     && !wiring.inSource.boldEnabled && wiring.inSource.deleteLineEnabled
     && wiring.inSource.goToLineEnabled,
-    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; source-only commands greyed in rich mode`);
+    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; align=${wiring.alignAccels.join('/')}; source-only commands greyed in rich mode`);
 
   /* ================================================================ *
    * 19. Console health

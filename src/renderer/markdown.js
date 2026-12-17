@@ -13,9 +13,11 @@
  * `textContent`, and only the tags this parser chooses are ever created.
  *
  * Supported: ATX + setext headings, fenced code, blockquotes, ordered /
- * unordered / nested / task lists, GFM pipe tables, horizontal rules and
- * paragraphs, with inline emphasis, code spans, links, autolinks and
- * strikethrough.
+ * unordered / nested / task lists, GFM pipe tables (with column alignment),
+ * horizontal rules and paragraphs, with inline emphasis, code spans, links,
+ * autolinks and strikethrough. A top-level paragraph or heading preceded by
+ * an own-line `<!-- align: center -->` directive renders aligned; the
+ * directive itself is never shown.
  *
  * Deliberately unsupported: raw HTML passthrough (tags render as literal
  * text), indented code blocks, reference links, footnotes and images. An
@@ -38,6 +40,8 @@ const Markdown = (() => {
   const RE_MARKER = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
   const RE_SETEXT = /^\s{0,3}(=+|-+)\s*$/;
   const RE_TABLE_DELIM = /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+  /* Alignment directive: own line, no leading whitespace, top level only. */
+  const RE_ALIGN = /^<!--\s*align\s*[:=]\s*(left|center|right|justify)\s*-->\s*$/i;
 
   /* Inline recognisers, all anchored at the current scan position. */
   const RE_ESCAPE = /^\\([\\`*_{}\[\]()#+\-.!>~|])/;
@@ -258,15 +262,21 @@ const Markdown = (() => {
   }
 
   /** Does `lines[i]` open a new block, i.e. end a running paragraph? */
-  function startsBlock(lines, i) {
+  function startsBlock(lines, i, top) {
     const line = lines[i];
     if (!line.trim()) return true;
+    if (top && RE_ALIGN.test(line)) return true;
     if (RE_FENCE.test(line)) return true;
     if (RE_ATX.test(line)) return true;
     if (RE_HR.test(line)) return true;
     if (RE_QUOTE.test(line)) return true;
     if (RE_MARKER.test(line)) return true;
     return isTableStart(lines, i);
+  }
+
+  /** Apply a pending alignment directive to the block it precedes. */
+  function applyAlign(node, align) {
+    if (align) node.style.textAlign = align;
   }
 
   /** Read a fenced code block starting at `start`. Returns [node, nextIndex]. */
@@ -448,13 +458,18 @@ const Markdown = (() => {
   /**
    * Render a run of lines into `out`.
    *
+   * `top` is true only for the document's own lines: the `<!-- align: ... -->`
+   * directive is a top-level convention, so quoted or listed lines never
+   * treat it as one (matching the rich engine's pre-pass).
+   *
    * Known simplification: a setext heading is only recognised when the
    * underline directly follows a single line of text. `line one` / `line
    * two` / `---` therefore renders as a paragraph plus a rule instead of a
    * two-line heading.
    */
-  function renderBlocks(lines, out) {
+  function renderBlocks(lines, out, top = false) {
     let i = 0;
+    let pendingAlign = null;
 
     while (i < lines.length) {
       const line = lines[i];
@@ -463,7 +478,14 @@ const Markdown = (() => {
 
       let m;
 
+      if (top && (m = RE_ALIGN.exec(line))) {
+        pendingAlign = m[1].toLowerCase();
+        i++;
+        continue;
+      }
+
       if ((m = RE_FENCE.exec(line))) {
+        pendingAlign = null;
         const [node, next] = readFence(lines, i, m);
         out.appendChild(node);
         i = next;
@@ -471,7 +493,10 @@ const Markdown = (() => {
       }
 
       if ((m = RE_ATX.exec(line))) {
-        out.appendChild(heading(m[1].length, m[2]));
+        const node = heading(m[1].length, m[2]);
+        applyAlign(node, pendingAlign);
+        pendingAlign = null;
+        out.appendChild(node);
         i++;
         continue;
       }
@@ -481,18 +506,23 @@ const Markdown = (() => {
           && !RE_MARKER.test(line)
           && !RE_QUOTE.test(line)) {
         const level = lines[i + 1].trim()[0] === '=' ? 1 : 2;
-        out.appendChild(heading(level, line.trim()));
+        const node = heading(level, line.trim());
+        applyAlign(node, pendingAlign);
+        pendingAlign = null;
+        out.appendChild(node);
         i += 2;
         continue;
       }
 
       if (RE_HR.test(line)) {
+        pendingAlign = null;
         out.appendChild(el('hr', 'md-hr'));
         i++;
         continue;
       }
 
       if (RE_QUOTE.test(line)) {
+        pendingAlign = null;
         const inner = [];
         while (i < lines.length) {
           const q = RE_QUOTE.exec(lines[i]);
@@ -512,6 +542,7 @@ const Markdown = (() => {
       }
 
       if (isTableStart(lines, i)) {
+        pendingAlign = null;
         const [node, next] = readTable(lines, i);
         out.appendChild(node);
         i = next;
@@ -519,6 +550,7 @@ const Markdown = (() => {
       }
 
       if (RE_MARKER.test(line)) {
+        pendingAlign = null;
         const [node, next] = readList(lines, i);
         out.appendChild(node);
         i = next;
@@ -527,11 +559,14 @@ const Markdown = (() => {
 
       const para = [];
       while (i < lines.length && lines[i].trim()) {
-        if (para.length && startsBlock(lines, i)) break;
+        if (para.length && startsBlock(lines, i, top)) break;
         para.push(lines[i]);
         i++;
       }
-      out.appendChild(paragraph(para));
+      const node = paragraph(para);
+      applyAlign(node, pendingAlign);
+      pendingAlign = null;
+      out.appendChild(node);
     }
   }
 
@@ -556,7 +591,7 @@ const Markdown = (() => {
       return frag;
     }
 
-    renderBlocks(text.split('\n'), frag);
+    renderBlocks(text.split('\n'), frag, true);
     return frag;
   }
 

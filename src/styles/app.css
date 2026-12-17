@@ -812,6 +812,8 @@ h6.md-h { color: var(--fg-muted); }
 .ribbon__btn--i { font-style: italic; font-family: Georgia, serif; font-size: 13px; }
 .ribbon__btn--s { text-decoration: line-through; }
 .ribbon__btn--code { font-family: var(--font-mono); font-size: 11px; }
+.ribbon__btn--icon { display: inline-flex; align-items: center; justify-content: center; padding: 0 5px; }
+.ribbon__btn--icon svg { display: block; }
 .ribbon__btn--source { border-color: var(--border-strong); color: var(--fg); }
 
 /* Canvas + paper --------------------------------------------------------- */

@@ -20,7 +20,7 @@ import {
 import { undo, redo, undoDepth, redoDepth } from 'prosemirror-history';
 import {
   addRowAfter, addColumnAfter, deleteRow, deleteColumn, deleteTable,
-  isInTable, goToNextCell,
+  isInTable, goToNextCell, selectedRect,
 } from 'prosemirror-tables';
 import { TextSelection } from 'prosemirror-state';
 import { schema, safeHref } from './schema.js';
@@ -262,6 +262,93 @@ function insertBlock(node, caretOffset = null) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Alignment
+ * ------------------------------------------------------------------ */
+
+/**
+ * GFM tables only carry alignment per column (`:---` / `:---:` / `---:`),
+ * so aligning inside a table means rewriting every cell of the touched
+ * columns. `selectedRect` gives the column span of the current text or
+ * cell selection; merged cells are visited once via the `seen` set.
+ */
+function setTableColumnAlign(state, dispatch, align) {
+  if (!isInTable(state)) return false;
+  // `left..right` is a half-open column span (`right` is exclusive).
+  const { map, tableStart, table, left, right } = selectedRect(state);
+  if (!dispatch) return true;
+
+  const value = align === 'left' ? null : align;
+  const tr = state.tr;
+  const seen = new Set();
+  let changed = false;
+
+  for (let col = left; col < right; col++) {
+    // GFM alignment belongs to the whole column, not just the selected
+    // rows, so every row is rewritten.
+    for (let row = 0; row < map.height; row++) {
+      const offset = map.map[row * map.width + col];
+      if (offset == null || seen.has(offset)) continue;
+      seen.add(offset);
+      const cell = table.nodeAt(offset);
+      if (!cell) continue;
+      if ((cell.attrs.align || null) === value) continue;
+      tr.setNodeMarkup(tableStart + offset, null, { ...cell.attrs, align: value });
+      changed = true;
+    }
+  }
+  if (changed) dispatch(tr.scrollIntoView());
+  return true;
+}
+
+/**
+ * Left / center / right / justify.
+ *
+ * Outside a table this sets `align` on the top-level paragraphs and
+ * headings the selection touches. "Left" is the default and clears the
+ * attribute, so the serializer writes no directive for it. Alignment is
+ * not offered for list items, quotes or code blocks - those have no
+ * markdown representation.
+ */
+function setAlign(align) {
+  return (state, dispatch) => {
+    if (isInTable(state)) return setTableColumnAlign(state, dispatch, align);
+
+    const targets = [];
+    const { $from, $to } = state.selection;
+
+    if (state.selection.empty) {
+      if ($from.depth === 1) {
+        const p = $from.parent;
+        if (p.type.name === 'paragraph' || p.type.name === 'heading') {
+          targets.push({ node: p, pos: $from.before(1) });
+        }
+      }
+    } else {
+      state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+        if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+          if (state.doc.resolve(pos).parent.type.name === 'doc') targets.push({ node, pos });
+          return false;
+        }
+        return true;
+      });
+    }
+    if (!targets.length) return false;
+    if (!dispatch) return true;
+
+    const value = align === 'left' ? null : align;
+    const tr = state.tr;
+    let changed = false;
+    for (const t of targets) {
+      if ((t.node.attrs.align || null) === value) continue;
+      tr.setNodeMarkup(t.pos, null, { ...t.node.attrs, align: value });
+      changed = true;
+    }
+    if (changed) dispatch(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * Links
  * ------------------------------------------------------------------ */
 
@@ -357,6 +444,11 @@ export const richCommands = {
   codeBlock: toggleCodeBlock,
   horizontalRule: insertBlock(schema.nodes.horizontal_rule.create()),
   table: insertBlock(makeTable(3, 3), 4),
+
+  alignLeft: setAlign('left'),
+  alignCenter: setAlign('center'),
+  alignRight: setAlign('right'),
+  alignJustify: setAlign('justify'),
 
   tableAddRow: (state, dispatch) => addRowAfter(state, dispatch),
   tableAddCol: (state, dispatch) => addColumnAfter(state, dispatch),

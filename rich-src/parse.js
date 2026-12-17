@@ -13,10 +13,16 @@
  *     and turns the enclosing list into a task_list.
  *   - raw HTML: markdown-it runs with `html: false`, so tags arrive as
  *     plain text. Nothing in a document can become markup.
+ *   - alignment: markdown has no syntax for it. A top-level paragraph or
+ *     heading may be preceded by an own-line `<!-- align: center -->`
+ *     directive; a pre-pass lifts those lines out (fenced code is left
+ *     alone) and attaches the alignment to the block that follows. Table
+ *     columns use GFM's native `:---` / `:---:` / `---:` markers, which
+ *     markdown-it reports as `style="text-align:..."` on the cell tokens.
  */
 
 import MarkdownIt from 'markdown-it';
-import { schema, safeHref } from './schema.js';
+import { schema, safeHref, normAlign, cellAlign } from './schema.js';
 
 const md = new MarkdownIt({
   html: false,
@@ -26,6 +32,63 @@ const md = new MarkdownIt({
 });
 
 const TASK_RE = /^\[([ xX])\]\s+/;
+
+/* Alignment directive. No leading whitespace on purpose: an indented line
+ * is list/quote content, not a top-level directive. */
+const ALIGN_RE = /^<!--\s*align\s*[:=]\s*(left|center|right|justify)\s*-->\s*$/i;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+
+/* ------------------------------------------------------------------ *
+ * Alignment pre-pass
+ * ------------------------------------------------------------------ */
+
+/**
+ * Pull `<!-- align: center -->` directive lines out of the source.
+ *
+ * A directive applies to the next non-blank block (blank lines between the
+ * two are tolerated, and the last directive wins). The directive line is
+ * blanked rather than deleted so markdown-it's line maps stay accurate;
+ * `aligns` maps a block's first line to its alignment. Lines inside fenced
+ * code blocks are never treated as directives.
+ */
+function extractAlign(src) {
+  const lines = src.split('\n');
+  const aligns = Object.create(null);
+  let fence = null;
+  let pending = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    if (fence) {
+      const close = new RegExp(`^ {0,3}${fence.ch}{${fence.len},}\\s*$`);
+      if (close.test(line)) fence = null;
+      continue;
+    }
+    const f = FENCE_OPEN_RE.exec(line);
+    if (f) {
+      fence = { ch: f[1][0] === '`' ? '`' : '~', len: f[1].length };
+      pending = null;
+      continue;
+    }
+
+    const m = ALIGN_RE.exec(line);
+    if (m) {
+      pending = m[1].toLowerCase();
+      lines[i] = '';
+      continue;
+    }
+
+    if (line.trim()) {
+      if (pending) {
+        aligns[i] = pending;
+        pending = null;
+      }
+    }
+  }
+
+  return { src: lines.join('\n'), aligns };
+}
 
 /* ------------------------------------------------------------------ *
  * Task list pre-pass
@@ -164,7 +227,13 @@ function buildTable(tokens, start, end) {
         const cellType = c.type === 'th_open' ? 'table_header' : 'table_cell';
         const inline = tokens[j + 1];
         const content = inline && inline.type === 'inline' ? buildInline(inline) : [];
-        cells.push(schema.nodes[cellType].create(null, [schema.nodes.paragraph.create(null, content)]));
+        const style = String(c.attrGet('style') || '');
+        const m = /text-align\s*:\s*(left|center|right)/i.exec(style);
+        const align = m ? cellAlign(m[1]) : null;
+        cells.push(schema.nodes[cellType].create(
+          align ? { align } : null,
+          [schema.nodes.paragraph.create(null, content)]
+        ));
         j += 3; // open, inline, close
       } else {
         j++;
@@ -177,7 +246,7 @@ function buildTable(tokens, start, end) {
   return schema.nodes.table.create(null, rows);
 }
 
-function buildBlocks(tokens, start, end) {
+function buildBlocks(tokens, start, end, top = false, aligns = null) {
   const blocks = [];
   let i = start;
 
@@ -187,8 +256,9 @@ function buildBlocks(tokens, start, end) {
     if (t.type === 'heading_open') {
       const level = Number(t.tag.slice(1)) || 1;
       const inline = tokens[i + 1];
+      const align = top && aligns && t.map ? normAlign(aligns[t.map[0]]) : null;
       blocks.push(schema.nodes.heading.create(
-        { level },
+        align ? { level, align } : { level },
         inline && inline.type === 'inline' ? buildInline(inline) : []
       ));
       i = skipTo(tokens, i, 'heading_close');
@@ -197,8 +267,9 @@ function buildBlocks(tokens, start, end) {
 
     if (t.type === 'paragraph_open') {
       const inline = tokens[i + 1];
+      const align = top && aligns && t.map ? normAlign(aligns[t.map[0]]) : null;
       blocks.push(schema.nodes.paragraph.create(
-        null,
+        align ? { align } : null,
         inline && inline.type === 'inline' ? buildInline(inline) : []
       ));
       i = skipTo(tokens, i, 'paragraph_close');
@@ -207,7 +278,7 @@ function buildBlocks(tokens, start, end) {
 
     if (t.type === 'blockquote_open') {
       const close = findClose(tokens, i, 'blockquote_open', 'blockquote_close');
-      const inner = buildBlocks(tokens, i + 1, close);
+      const inner = buildBlocks(tokens, i + 1, close, false, aligns);
       blocks.push(schema.nodes.blockquote.create(null, inner.length ? inner : [schema.nodes.paragraph.create()]));
       i = close + 1;
       continue;
@@ -226,7 +297,7 @@ function buildBlocks(tokens, start, end) {
         const it = tokens[j];
         if (it.type !== 'list_item_open') { j++; continue; }
         const itemClose = findClose(tokens, j, 'list_item_open', 'list_item_close');
-        const content = buildBlocks(tokens, j + 1, itemClose);
+        const content = buildBlocks(tokens, j + 1, itemClose, false, aligns);
         const body = content.length ? content : [schema.nodes.paragraph.create()];
         if (it.meta && it.meta.task) {
           hasTask = true;
@@ -303,9 +374,10 @@ export function parseMarkdown(text) {
 
   if (src.trim()) {
     try {
-      const tokens = md.parse(src, {});
+      const extracted = extractAlign(src);
+      const tokens = md.parse(extracted.src, {});
       preprocessTasks(tokens);
-      blocks = buildBlocks(tokens, 0, tokens.length);
+      blocks = buildBlocks(tokens, 0, tokens.length, true, extracted.aligns);
     } catch (err) {
       blocks = [];
     }
