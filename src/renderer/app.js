@@ -48,6 +48,12 @@
     previewBody: $('previewBody'),
     previewTitle: $('previewTitle'),
 
+    richPane: $('richPane'),
+    richScroll: $('richScroll'),
+    richMount: $('richMount'),
+    richRibbon: $('richRibbon'),
+    richBlock: $('richBlock'),
+
     statLnCol: $('statLnCol'),
     statSel: $('statSel'),
     statSelDiv: $('statSelDiv'),
@@ -82,6 +88,8 @@
     fontApply: $('fontApply'),
     fontCancel: $('fontCancel'),
     fontReset: $('fontReset'),
+    fontScope: $('fontScope'),
+    fontLigatureRow: $('fontLigatureRow'),
 
     toasts: $('toasts'),
   };
@@ -89,6 +97,22 @@
   let zoom = 100;
   let autoSaveTimer = null;
   let booted = false;
+
+  const DEFAULT_DOC_FONT_SIZE = 16;
+
+  /**
+   * True while the active tab is showing the rich (Word-like) view.
+   * Every command that only makes sense on the source textarea - line
+   * operations, go-to-line, find - gates on this, and the buffer helpers
+   * below route through the rich engine instead of the textarea.
+   */
+  const isRichMode = () => {
+    const doc = Docs.active();
+    return Boolean(doc && doc.view === 'rich');
+  };
+
+  /** The live markdown buffer of the active tab, whichever view owns it. */
+  const currentText = () => (isRichMode() ? Rich.getMarkdown() : Editor.getText());
 
   /* ================================================================== *
    * Toasts
@@ -172,7 +196,7 @@
     if (!doc) return;
     const caret = Editor.caret();
     Docs.stash(doc.id, {
-      text: Editor.getText(),
+      text: currentText(),
       caret: { start: caret.start, end: caret.end },
       scrollTop: els.editor.scrollTop,
       scrollLeft: els.editor.scrollLeft,
@@ -185,6 +209,7 @@
       els.editor.value = '';
       els.editor.disabled = true;
       els.emptyState.hidden = false;
+      Rich.hide();
       Preview.setMode('edit');
       Preview.render(null);
       renderTabs();
@@ -213,6 +238,8 @@
     // when the mode is unchanged, so the content render below is what
     // actually updates a tab switch inside the same mode.
     Preview.setMode(doc.view || 'edit');
+    if (doc.view === 'rich') Rich.show(doc);
+    else Rich.hide();
     Preview.render(doc);
     renderTabs();
     updateStatus();
@@ -279,7 +306,7 @@
       return 'error';
     }
 
-    const contents = doc.id === Docs.activeId ? Editor.getText() : doc.text;
+    const contents = doc.id === Docs.activeId ? currentText() : doc.text;
     const res = await window.sara.saveFile({
       filePath: doc.path,
       contents,
@@ -452,6 +479,7 @@
       zoom,
       wrap: Store.get('wordWrap'),
       encoding: doc ? doc.encoding : 'utf8',
+      rich: isRichMode() ? Rich.getStats() : null,
     });
   }
 
@@ -467,33 +495,56 @@
   const DEFAULT_FONT_SIZE = 12.5;
 
   const currentFontSize = () => Number(Store.get('fontSize')) || DEFAULT_FONT_SIZE;
+  const currentDocFontSize = () => Number(Store.get('docFontSize')) || DEFAULT_DOC_FONT_SIZE;
 
-  /** Push the stored font onto the editor. `size` overrides the pref. */
+  /** Push the stored fonts onto the editor and the rich document page. */
   function applyFont({ size = currentFontSize(), family = Store.get('fontFamily'), ligatures = Store.get('fontLigatures') } = {}) {
     Editor.applyFont(size * (zoom / 100), family);
     els.editorWrap.dataset.font = ligatures ? 'ligatures' : 'normal';
+    // The document font follows the same rule: its own size multiplied by
+    // zoom, so zooming the window scales the paper typography too.
+    Rich.applyFont({
+      family: Store.get('docFontFamily'),
+      size: currentDocFontSize() * (zoom / 100),
+    });
     updateStatus();
   }
 
   function cmdFont() {
     FontDialog.open({
-      family: Store.get('fontFamily'),
-      size: currentFontSize(),
-      ligatures: Store.get('fontLigatures'),
+      scope: isRichMode() ? 'document' : 'editor',
+      editor: {
+        family: Store.get('fontFamily'),
+        size: currentFontSize(),
+        ligatures: Store.get('fontLigatures'),
+      },
+      document: {
+        family: Store.get('docFontFamily'),
+        size: currentDocFontSize(),
+      },
     });
   }
 
   /** Committed by the dialog: persist, then apply. */
-  function commitFont({ family, size, ligatures }) {
+  function commitFont({ scope = 'editor', family, size, ligatures }) {
+    if (scope === 'document') {
+      Store.patch({ docFontFamily: family, docFontSize: size });
+      applyFont();
+      StatusBar.flash(`Document font: ${family || 'default'} ${size}px`);
+      return;
+    }
     Store.patch({ fontFamily: family, fontSize: size, fontLigatures: ligatures });
     applyFont({ size, family, ligatures });
     StatusBar.flash(`Font: ${family || 'default'} ${size}px`);
   }
 
   function cmdResetFont() {
-    Store.patch({ fontFamily: null, fontSize: DEFAULT_FONT_SIZE, fontLigatures: null });
+    Store.patch({
+      fontFamily: null, fontSize: DEFAULT_FONT_SIZE, fontLigatures: null,
+      docFontFamily: null, docFontSize: DEFAULT_DOC_FONT_SIZE,
+    });
     applyFont({ size: DEFAULT_FONT_SIZE, family: null, ligatures: null });
-    toast('Editor font reset', 'info', 1400);
+    toast('Fonts reset', 'info', 1400);
   }
 
   /* ================================================================== *
@@ -539,23 +590,57 @@
    * ================================================================== */
 
   /**
-   * Switch the editor / preview layout.
+   * Switch the editor / preview / rich layout.
    *
    * The mode is stored on the document so it survives a tab switch. The
    * editor is re-measured afterwards because the gutter, the current-line
    * band and the highlight layer are all derived from the pane's geometry,
    * which a mode change moves.
+   *
+   * Crossing between source and rich is the only place the two views
+   * touch: entering rich seeds the engine from the live textarea (which
+   * may be ahead of `doc.text` by one sync debounce), and leaving rich
+   * serializes the document once and refreshes the textarea buffer.
    */
   function applyView(mode) {
     const doc = Docs.active();
+    const wasRich = Boolean(doc && doc.view === 'rich');
     const next = Preview.setMode(mode);
-    if (doc) doc.view = next;
 
-    if (next !== 'preview') {
-      Editor.measure();
-      Editor.render();
-      Editor.refreshCaret();
+    if (next === 'rich') {
+      if (Search.isOpen()) Search.close();
+      if (doc) {
+        const live = wasRich ? doc.text : Editor.getText();
+        Docs.setText(doc.id, live);
+        doc.view = 'rich';
+        Rich.show(doc);
+      }
+    } else {
+      if (wasRich && doc) {
+        const text = Rich.getMarkdown();
+        Rich.hide();
+        Docs.setText(doc.id, text);
+        if (doc.id === Docs.activeId) {
+          els.editor.value = doc.text;
+          const safe = {
+            start: Math.min(doc.caret?.start ?? 0, doc.text.length),
+            end: Math.min(doc.caret?.end ?? doc.caret?.start ?? 0, doc.text.length),
+          };
+          els.editor.setSelectionRange(safe.start, safe.end);
+        }
+      } else {
+        Rich.hide();
+      }
+      if (doc) doc.view = next;
+
+      if (next !== 'preview') {
+        Editor.measure();
+        Editor.render();
+        Editor.refreshCaret();
+      }
     }
+
+    updateStatus();
     MenuBar.refresh();
     return next;
   }
@@ -578,6 +663,83 @@
     const doc = activeDocOrWarn();
     if (!doc) return;
     applyView(doc.view === 'preview' ? 'edit' : 'preview');
+  }
+
+  /* ================================================================== *
+   * Rich (Word-like) mode
+   * ================================================================== */
+
+  function cmdToggleRich() {
+    const doc = activeDocOrWarn();
+    if (!doc) return;
+    const next = doc.view === 'rich' ? 'edit' : 'rich';
+    applyView(next);
+    toast(next === 'rich' ? 'Rich text mode' : 'Source mode', 'info', 1400);
+  }
+
+  /** Dispatch one rich-engine command; refocuses the page afterwards. */
+  function cmdFormat(name, arg) {
+    if (!isRichMode()) return false;
+    const ok = Rich.run(name, arg);
+    if (ok) Rich.focus();
+    return ok;
+  }
+
+  async function cmdLink() {
+    const doc = activeDocOrWarn();
+    if (!doc || !isRichMode()) return;
+    const selected = Rich.controller ? Rich.controller.getSelectedText() : '';
+    const res = await modal({
+      title: 'Link',
+      body: selected
+        ? 'The selected text will link to this address.'
+        : 'With no text selected, the address is inserted as the link text.',
+      field: true,
+      value: '',
+      placeholder: 'https://example.com',
+      buttons: [
+        { label: 'Insert Link', value: 'ok', kind: 'primary' },
+        { label: 'Cancel', value: null },
+      ],
+    });
+    if (res.cancelled || !res.text || !res.text.trim()) return;
+    const href = res.text.trim();
+    if (!/^(?:https?:|mailto:|#|\.{0,2}\/)/i.test(href) && /^[a-z][a-z0-9+.-]*:/i.test(href)) {
+      toast('Only http, https, mailto and relative links are allowed', 'warn', 3000);
+      return;
+    }
+    const ok = Rich.run('link', { href, text: selected ? null : href });
+    if (ok) Rich.focus();
+    else toast('Could not insert the link here', 'warn', 2200);
+  }
+
+  /**
+   * Print / Export PDF. The document is always rendered through the rich
+   * schema - even from source mode - so the PDF is the formatted page and
+   * never raw markdown. Main process owns the save dialog and the PDF
+   * rendering (see `file:print-pdf` in main.js).
+   */
+  async function cmdPrint() {
+    const doc = activeDocOrWarn();
+    if (!doc) return;
+    syncActiveText();
+    const markdown = doc.text;
+    if (!markdown.trim()) { toast('Nothing to print', 'warn', 1600); return; }
+    if (!window.sara.printPdf) { toast('PDF export is not available', 'warn', 2400); return; }
+
+    const html = window.SaraRich.toPrintHTML(markdown, {
+      title: doc.name,
+      fontFamily: Store.get('docFontFamily'),
+      fontSize: currentDocFontSize(),
+    });
+    const suggestedName = `${(doc.name || 'Untitled').replace(/\.[^.]+$/, '')}.pdf`;
+    const res = await window.sara.printPdf({ html, suggestedName });
+    if (!res || res.ok === false) {
+      if (res && res.canceled) return;
+      toast(`Could not export PDF: ${(res && res.error) || 'unknown error'}`, 'error', 4200);
+      return;
+    }
+    toast(`Exported ${Docs.basename(res.path)}`, 'ok', 2200);
   }
 
   /**
@@ -648,11 +810,29 @@
   function syncActiveText() {
     const doc = Docs.active();
     if (!doc) return;
-    const text = Editor.getText();
+    const text = currentText();
     if (text === doc.text) return;
     Docs.setText(doc.id, text);
     updateTitle();
     renderTabs();
+  }
+
+  let richSyncTimer = null;
+
+  /**
+   * Rich-mode edits ride the same debounced sync as textarea typing: the
+   * serialized markdown is pushed into Doc.text, then the tab dot, title
+   * and status bar refresh. Save/stash never wait for this timer - they
+   * ask `currentText()` directly.
+   */
+  function scheduleRichSync() {
+    clearTimeout(richSyncTimer);
+    richSyncTimer = setTimeout(() => {
+      syncActiveText();
+      updateTitle();
+      renderTabs();
+      updateStatus();
+    }, 140);
   }
 
   function startAutoSave() {
@@ -814,7 +994,10 @@
     StatusBar.flash(`Line ${n}`);
   }
 
-  function cmdSelectAll() { Editor.selectAll(); }
+  function cmdSelectAll() {
+    if (isRichMode()) { cmdFormat('selectAll'); return; }
+    Editor.selectAll();
+  }
 
   async function cmdNewWindow() {
     // Windows/Linux: spawning is handled by the single-instance lock, so we
@@ -909,6 +1092,14 @@
         '  Ctrl+Shift+L      Toggle theme        Ctrl+Space    Palette',
         '  Ctrl+Shift+M      Preview side by side',
         '  Ctrl+Shift+E      Preview full pane',
+        '  Ctrl+Shift+R      Rich text mode (Word-like)',
+        '  Ctrl+Shift+P      Print / Export PDF',
+        '',
+        'RICH MODE',
+        '  Ctrl+B / Ctrl+I   Bold / italic       Ctrl+Shift+X  Strikethrough',
+        '  Ctrl+K            Link                Ctrl+Alt+0    Paragraph',
+        '  Ctrl+Alt+1/2/3    Heading 1 / 2 / 3',
+        '  Tab / Shift+Tab   Nest / un-nest list, next table cell',
         '',
         'MOUSE',
         '  Right-click       Context menu (editor, tabs, chrome)',
@@ -1003,7 +1194,12 @@
   function registerCommands() {
     const C = Commands;
     const noDoc = () => Docs.count() > 0;
-    const hasSelection = () => Editor.getSelection().text.length > 0;
+    const sourceMode = () => noDoc() && !isRichMode();
+    const richMode = () => noDoc() && isRichMode();
+    const hasSelection = () => (isRichMode()
+      ? Boolean(Rich.controller && Rich.controller.hasSelection())
+      : Editor.getSelection().text.length > 0);
+    const richInfo = () => Rich.getStateInfo() || { marks: {}, lists: {}, quote: false, block: 'paragraph' };
 
     /* -- File ------------------------------------------------------- */
     C.register({ id: 'file.new', label: 'New', accel: 'ctrl+n', category: 'File',
@@ -1017,6 +1213,9 @@
 
     C.register({ id: 'file.saveAs', label: 'Save As…', accel: 'ctrl+shift+s', category: 'File',
       enabled: noDoc, run: () => saveActive({ as: true }) });
+
+    C.register({ id: 'file.print', label: 'Print / Export PDF…', accel: 'ctrl+shift+p', category: 'File',
+      enabled: noDoc, run: cmdPrint });
 
     C.register({ id: 'file.close', label: 'Close Tab', accel: 'ctrl+w', category: 'File',
       enabled: noDoc, run: () => closeTab(Docs.activeId) });
@@ -1052,9 +1251,9 @@
 
     /* -- Edit ------------------------------------------------------- */
     C.register({ id: 'edit.undo', label: 'Undo', accel: 'ctrl+z', category: 'Edit',
-      run: () => document.execCommand('undo') });
+      run: () => (isRichMode() ? cmdFormat('undo') : document.execCommand('undo')) });
     C.register({ id: 'edit.redo', label: 'Redo', accel: 'ctrl+y', category: 'Edit',
-      run: () => document.execCommand('redo') });
+      run: () => (isRichMode() ? cmdFormat('redo') : document.execCommand('redo')) });
 
     // Clipboard verbs go through the main-process clipboard rather than
     // `document.execCommand`. The context menu is exactly the case that
@@ -1063,6 +1262,7 @@
     C.register({ id: 'edit.cut', label: 'Cut', accel: 'ctrl+x', category: 'Edit',
       enabled: hasSelection,
       run: async () => {
+        if (isRichMode()) { await Rich.cutSelection(); return; }
         if (!hasSelection()) return;
         await Editor.cutSelection();
         syncActiveText();
@@ -1070,6 +1270,7 @@
     C.register({ id: 'edit.copy', label: 'Copy', accel: 'ctrl+c', category: 'Edit',
       enabled: hasSelection,
       run: async () => {
+        if (isRichMode()) { await Rich.copySelection(); return; }
         const { text } = Editor.getSelection();
         if (!text) return;
         try {
@@ -1080,6 +1281,7 @@
     C.register({ id: 'edit.paste', label: 'Paste', accel: 'ctrl+v', category: 'Edit',
       enabled: noDoc,
       run: async () => {
+        if (isRichMode()) { await Rich.pasteText(); return; }
         let text = '';
         try {
           text = (window.sara && window.sara.clipboard)
@@ -1093,18 +1295,20 @@
     C.register({ id: 'edit.selectAll', label: 'Select All', accel: 'ctrl+a', category: 'Edit',
       enabled: noDoc, run: cmdSelectAll });
 
+    // Line-oriented commands only exist on the source textarea. They are
+    // greyed out (not hidden) in rich mode, matching the menu convention.
     C.register({ id: 'edit.deleteLine', label: 'Delete Line', accel: 'ctrl+shift+d', category: 'Edit',
-      enabled: noDoc, run: () => { Editor.deleteLine(); syncActiveText(); } });
+      enabled: sourceMode, run: () => { Editor.deleteLine(); syncActiveText(); } });
     C.register({ id: 'edit.duplicateLine', label: 'Duplicate Line', accel: 'ctrl+d', category: 'Edit',
-      enabled: noDoc, run: () => { Editor.duplicateLine(); syncActiveText(); } });
+      enabled: sourceMode, run: () => { Editor.duplicateLine(); syncActiveText(); } });
     C.register({ id: 'edit.moveUp', label: 'Move Line Up', accel: 'alt+up', category: 'Edit',
-      enabled: noDoc, run: () => { Editor.moveLine(-1); syncActiveText(); } });
+      enabled: sourceMode, run: () => { Editor.moveLine(-1); syncActiveText(); } });
     C.register({ id: 'edit.moveDown', label: 'Move Line Down', accel: 'alt+down', category: 'Edit',
-      enabled: noDoc, run: () => { Editor.moveLine(1); syncActiveText(); } });
+      enabled: sourceMode, run: () => { Editor.moveLine(1); syncActiveText(); } });
     C.register({ id: 'edit.comment', label: 'Toggle Line Comment', accel: 'ctrl+/', category: 'Edit',
-      enabled: noDoc, run: () => { Editor.toggleComment('// '); syncActiveText(); } });
+      enabled: sourceMode, run: () => { Editor.toggleComment('// '); syncActiveText(); } });
     C.register({ id: 'edit.trimTrailing', label: 'Trim Trailing Whitespace', category: 'Edit',
-      enabled: noDoc,
+      enabled: sourceMode,
       run: () => {
         const text = Editor.getText();
         const cleaned = text.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n');
@@ -1115,19 +1319,19 @@
         toast(`Trimmed ${removed} character(s)`, 'ok', 1600);
       } });
     C.register({ id: 'edit.toUpperCase', label: 'Convert to UPPERCASE', category: 'Edit',
-      enabled: noDoc,
+      enabled: sourceMode,
       run: () => transformSelection((s) => s.toUpperCase()) });
     C.register({ id: 'edit.toLowerCase', label: 'Convert to lowercase', category: 'Edit',
-      enabled: noDoc,
+      enabled: sourceMode,
       run: () => transformSelection((s) => s.toLowerCase()) });
     C.register({ id: 'edit.toTitleCase', label: 'Convert to Title Case', category: 'Edit',
-      enabled: noDoc,
+      enabled: sourceMode,
       run: () => transformSelection(toTitleCase) });
 
     // Destructive, so it is confined to a selection: doing it to a whole
     // document by accident is not something Ctrl+Z obviously fixes.
     C.register({ id: 'edit.truncateSelection', label: 'Truncate to 80 Columns', category: 'Edit',
-      enabled: () => Editor.getSelection().text.length > 0,
+      enabled: () => sourceMode() && Editor.getSelection().text.length > 0,
       run: () => {
         const { start, end, text } = Editor.getSelection();
         if (!text) { toast('Select some text first', 'warn', 1600); return; }
@@ -1143,31 +1347,71 @@
     // paste it upper-cased" a two-click operation.
     C.register({ id: 'edit.copyUpper', label: 'Copy as UPPERCASE', category: 'Edit',
       hidden: true,
-      enabled: () => Editor.getSelection().text.length > 0,
+      enabled: () => sourceMode() && Editor.getSelection().text.length > 0,
       run: () => copyTransformed((s) => s.toUpperCase()) });
     C.register({ id: 'edit.copyLower', label: 'Copy as lowercase', category: 'Edit',
       hidden: true,
-      enabled: () => Editor.getSelection().text.length > 0,
+      enabled: () => sourceMode() && Editor.getSelection().text.length > 0,
       run: () => copyTransformed((s) => s.toLowerCase()) });
+
+    /* -- Format (rich mode) ----------------------------------------- */
+    const fmt = (id, label, accel, cmd, checked) => C.register({
+      id: `format.${id}`,
+      label,
+      accel: accel || undefined,
+      category: 'Format',
+      enabled: richMode,
+      checked: checked ? () => Boolean(checked(richInfo())) : null,
+      run: () => cmdFormat(cmd),
+    });
+
+    fmt('bold', 'Bold', 'ctrl+b', 'bold', (i) => i.marks.strong);
+    fmt('italic', 'Italic', 'ctrl+i', 'italic', (i) => i.marks.em);
+    fmt('strike', 'Strikethrough', 'ctrl+shift+x', 'strike', (i) => i.marks.strike);
+    fmt('code', 'Inline Code', null, 'code', (i) => i.marks.code);
+
+    C.register({ id: 'format.link', label: 'Link…', accel: 'ctrl+k', category: 'Format',
+      enabled: richMode, checked: () => Boolean(richInfo().marks.link), run: cmdLink });
+
+    fmt('paragraph', 'Paragraph', 'ctrl+alt+0', 'paragraph', (i) => i.block === 'paragraph');
+    fmt('heading1', 'Heading 1', 'ctrl+alt+1', 'heading1', (i) => i.block === 'heading1');
+    fmt('heading2', 'Heading 2', 'ctrl+alt+2', 'heading2', (i) => i.block === 'heading2');
+    fmt('heading3', 'Heading 3', 'ctrl+alt+3', 'heading3', (i) => i.block === 'heading3');
+
+    fmt('bulletList', 'Bulleted List', null, 'bulletList', (i) => i.lists.bullet);
+    fmt('orderedList', 'Numbered List', null, 'orderedList', (i) => i.lists.ordered);
+    fmt('taskList', 'Task List', null, 'taskList', (i) => i.lists.task);
+
+    fmt('blockquote', 'Blockquote', null, 'blockquote', (i) => i.quote);
+    fmt('codeBlock', 'Code Block', null, 'codeBlock', (i) => i.block === 'codeBlock');
+    fmt('horizontalRule', 'Horizontal Rule', null, 'horizontalRule');
+
+    fmt('table', 'Insert Table', null, 'table');
+    fmt('tableAddRow', 'Table: Add Row Below', null, 'tableAddRow');
+    fmt('tableAddCol', 'Table: Add Column Right', null, 'tableAddCol');
+    fmt('tableDeleteRow', 'Table: Delete Row', null, 'tableDeleteRow');
+    fmt('tableDeleteCol', 'Table: Delete Column', null, 'tableDeleteCol');
+    fmt('tableDelete', 'Table: Delete Table', null, 'tableDelete');
 
     /* -- Search ----------------------------------------------------- */
     C.register({ id: 'search.find', label: 'Find…', accel: 'ctrl+f', category: 'Search',
-      run: () => Search.openFind() });
+      run: () => { if (isRichMode()) applyView('edit'); Search.openFind(); } });
     C.register({ id: 'search.replace', label: 'Replace…', accel: 'ctrl+h', category: 'Search',
-      run: () => Search.openReplace() });
+      run: () => { if (isRichMode()) applyView('edit'); Search.openReplace(); } });
     C.register({ id: 'search.next', label: 'Find Next', accel: 'f3', category: 'Search',
-      run: () => { if (Search.isOpen()) Search.next(); else Search.openFind(); } });
+      run: () => { if (isRichMode()) applyView('edit'); if (Search.isOpen()) Search.next(); else Search.openFind(); } });
     C.register({ id: 'search.prev', label: 'Find Previous', accel: 'shift+f3', category: 'Search',
-      run: () => { if (Search.isOpen()) Search.prev(); else Search.openFind(); } });
+      run: () => { if (isRichMode()) applyView('edit'); if (Search.isOpen()) Search.prev(); else Search.openFind(); } });
     C.register({ id: 'search.goToLine', label: 'Go to Line…', accel: 'ctrl+g', category: 'Search',
-      enabled: noDoc, run: cmdGoToLine });
+      enabled: sourceMode, run: cmdGoToLine });
 
     /* -- View ------------------------------------------------------- */
     C.register({ id: 'view.font', label: 'Font…', accel: 'ctrl+shift+f', category: 'View',
       run: cmdFont });
-    C.register({ id: 'view.resetFont', label: 'Reset Editor Font', category: 'View',
+    C.register({ id: 'view.resetFont', label: 'Reset Fonts', category: 'View',
       hidden: true,
-      enabled: () => Store.get('fontFamily') !== null || Store.get('fontLigatures') !== null,
+      enabled: () => Store.get('fontFamily') !== null || Store.get('fontLigatures') !== null
+        || Store.get('docFontFamily') !== null || Number(Store.get('docFontSize')) !== DEFAULT_DOC_FONT_SIZE,
       run: cmdResetFont });
     C.register({ id: 'view.zoomIn', label: 'Zoom In', accel: 'ctrl+=', category: 'View', run: cmdZoomIn });
     C.register({ id: 'view.zoomOut', label: 'Zoom Out', accel: 'ctrl+-', category: 'View', run: cmdZoomOut });
@@ -1196,6 +1440,11 @@
       enabled: () => Docs.count() > 0,
       checked: () => Boolean(Docs.active() && Docs.active().view === 'preview'),
       run: cmdPreviewOnly });
+    C.register({ id: 'view.toggleRich', label: 'Rich Text Mode (Word-like)',
+      accel: 'ctrl+shift+r', category: 'View',
+      enabled: () => Docs.count() > 0,
+      checked: () => isRichMode(),
+      run: cmdToggleRich });
 
     /* -- Tabs ------------------------------------------------------- */
     C.register({ id: 'tabs.next', label: 'Next Tab', accel: 'ctrl+tab', category: 'Tabs',
@@ -1224,7 +1473,7 @@
     /* -- Menu bar layout ------------------------------------------- */
     C.menu('File', [
       'file.new', 'file.open', 'file.recent', '-',
-      'file.save', 'file.saveAs', '-',
+      'file.save', 'file.saveAs', 'file.print', '-',
       'file.close', 'file.closeOthers', 'file.reopenClosed', '-',
       'file.encoding', 'file.reveal', 'file.copyPath', '-',
       'file.quit',
@@ -1236,6 +1485,14 @@
       'edit.comment', '-',
       ...ContextMenu.TRANSFORM_ITEMS,
     ]);
+    C.menu('Format', [
+      'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
+      'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
+      'format.bulletList', 'format.orderedList', 'format.taskList', '-',
+      'format.blockquote', 'format.codeBlock', 'format.horizontalRule', '-',
+      'format.table', 'format.tableAddRow', 'format.tableAddCol',
+      'format.tableDeleteRow', 'format.tableDeleteCol', 'format.tableDelete',
+    ]);
     C.menu('Search', [
       'search.find', 'search.replace', '-',
       'search.next', 'search.prev', '-',
@@ -1244,7 +1501,7 @@
     C.menu('View', [
       'view.font', 'view.zoomIn', 'view.zoomOut', 'view.zoomReset', '-',
       'view.toggleWrap', 'view.toggleTheme', '-',
-      'view.togglePreview', 'view.previewOnly', '-',
+      'view.togglePreview', 'view.previewOnly', 'view.toggleRich', '-',
       'view.sizeSmall', 'view.sizeMedium', 'view.sizeLarge', '-',
       'view.fullscreen', 'view.alwaysOnTop',
     ]);
@@ -1340,6 +1597,12 @@
         // path runs instead, which is why those commands exist in two
         // forms: a native shortcut and an explicit menu item.
         const NATIVE = ['edit.cut', 'edit.copy', 'edit.paste', 'edit.undo', 'edit.redo'];
+        const NATIVE_CLIP = ['edit.cut', 'edit.copy', 'edit.paste'];
+        // In rich mode the contenteditable surface handles clipboard natively
+        // (ProseMirror observes the DOM mutations). Undo/redo is different:
+        // it must go through the engine's history, never the browser's.
+        const richFocused = isRichMode() && Rich.hasFocus();
+        if (NATIVE_CLIP.includes(id) && richFocused) return;
         if (NATIVE.includes(id) && document.activeElement === Editor.element) return;
         e.preventDefault();
         Commands.run(id);
@@ -1424,8 +1687,14 @@
       }
       if (paths.length) await openPaths(paths);
       else if (e.dataTransfer.getData('text')) {
-        Editor.insertAtCaret(e.dataTransfer.getData('text'));
-        syncActiveText();
+        const text = e.dataTransfer.getData('text');
+        if (isRichMode() && Rich.controller) {
+          Rich.controller.insertText(text);
+          scheduleRichSync();
+        } else {
+          Editor.insertAtCaret(text);
+          syncActiveText();
+        }
       }
     });
   }
@@ -1477,7 +1746,8 @@
 
     window.sara.onFocusEditor(() => {
       window.focus();
-      Editor.element.focus();
+      if (isRichMode() && Rich.controller) Rich.focus();
+      else Editor.element.focus();
     });
 
     // Files handed to us by the shell ("Open with > SaraText", drop on the
@@ -1521,11 +1791,13 @@
    * Plain Ctrl+wheel zoom, matching every other text editor.
    */
   function bindWheelZoom() {
-    els.editor.addEventListener('wheel', (e) => {
+    const onWheel = (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
       applyZoom(zoom + (e.deltaY < 0 ? 10 : -10));
-    }, { passive: false });
+    };
+    els.editor.addEventListener('wheel', onWheel, { passive: false });
+    if (els.richScroll) els.richScroll.addEventListener('wheel', onWheel, { passive: false });
   }
 
   async function boot() {
@@ -1584,7 +1856,12 @@
       apply: els.fontApply,
       cancel: els.fontCancel,
       reset: els.fontReset,
-    }, { onCommit: commitFont });
+      scopeWrap: els.fontScope,
+      ligatureRow: els.fontLigatureRow,
+    }, {
+      onCommit: commitFont,
+      onClosed: () => { if (isRichMode()) Rich.focus(); else Editor.element.focus(); },
+    });
     ContextMenu.init();
     Preview.init({
       wrap: els.editorWrap,
@@ -1595,6 +1872,17 @@
       onAction: (action) => { if (action === 'edit') applyView('edit'); },
       onLink: (href, doc) => openPreviewLink(href, doc),
       onToast: (message, kind) => toast(message, kind),
+    });
+    Rich.init({
+      pane: els.richPane,
+      scroll: els.richScroll,
+      mount: els.richMount,
+      ribbon: els.richRibbon,
+      blockSelect: els.richBlock,
+    }, {
+      onChange: () => scheduleRichSync(),
+      onState: () => updateStatus(),
+      onLink: (href) => openPreviewLink(href, Docs.active()),
     });
 
     bindUIEvents();

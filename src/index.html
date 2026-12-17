@@ -110,6 +110,47 @@
       <p>Press <kbd>Ctrl</kbd>+<kbd>N</kbd> for a new file, or drag one in.</p>
       <button class="emptyState__btn" id="emptyOpen">Open a file</button>
     </div>
+
+    <!-- Word-like rich view. A sibling of the editor pane, shown when
+         `#editorWrap[data-mode="rich"]`. The markdown buffer stays the
+         single source of truth: this surface parses it on entry and
+         serializes it back on every change. -->
+    <section class="richPane" id="richPane" hidden>
+      <div class="ribbon" id="richRibbon" role="toolbar" aria-label="Formatting">
+        <select class="ribbon__select" id="richBlock" title="Paragraph style" aria-label="Paragraph style">
+          <option value="format.paragraph">Paragraph</option>
+          <option value="format.heading1">Heading 1</option>
+          <option value="format.heading2">Heading 2</option>
+          <option value="format.heading3">Heading 3</option>
+        </select>
+        <span class="ribbon__sep"></span>
+        <button class="ribbon__btn ribbon__btn--b" type="button" data-cmd="format.bold" data-state="strong" title="Bold (Ctrl+B)" aria-label="Bold">B</button>
+        <button class="ribbon__btn ribbon__btn--i" type="button" data-cmd="format.italic" data-state="em" title="Italic (Ctrl+I)" aria-label="Italic">I</button>
+        <button class="ribbon__btn ribbon__btn--s" type="button" data-cmd="format.strike" data-state="strike" title="Strikethrough (Ctrl+Shift+X)" aria-label="Strikethrough">S</button>
+        <button class="ribbon__btn ribbon__btn--code" type="button" data-cmd="format.code" data-state="code" title="Inline code" aria-label="Inline code">&lt;/&gt;</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.link" data-state="link" title="Link (Ctrl+K)" aria-label="Insert link">Link</button>
+        <span class="ribbon__sep"></span>
+        <button class="ribbon__btn" type="button" data-cmd="format.bulletList" data-state="bullet" title="Bulleted list" aria-label="Bulleted list">• List</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.orderedList" data-state="ordered" title="Numbered list" aria-label="Numbered list">1. List</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.taskList" data-state="task" title="Task list" aria-label="Task list">☑ Task</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.blockquote" data-state="quote" title="Blockquote" aria-label="Blockquote">❝</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.codeBlock" data-state="codeBlock" title="Code block" aria-label="Code block">{ }</button>
+        <span class="ribbon__sep"></span>
+        <button class="ribbon__btn" type="button" data-cmd="format.table" title="Insert table" aria-label="Insert table">Table</button>
+        <button class="ribbon__btn" type="button" data-cmd="format.horizontalRule" title="Horizontal rule" aria-label="Horizontal rule">―</button>
+        <span class="ribbon__spacer"></span>
+        <button class="ribbon__btn" type="button" data-cmd="edit.undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+        <button class="ribbon__btn" type="button" data-cmd="edit.redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+        <span class="ribbon__sep"></span>
+        <button class="ribbon__btn" type="button" data-cmd="file.print" title="Print / Export PDF (Ctrl+Shift+P)" aria-label="Print or export PDF">Print</button>
+        <button class="ribbon__btn ribbon__btn--source" type="button" data-cmd="view.toggleRich" title="Back to source (Ctrl+Shift+R)" aria-label="Source mode">Source</button>
+      </div>
+      <div class="richScroll" id="richScroll">
+        <div class="richPaper">
+          <div id="richMount"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- =========================== Status bar =========================== -->
@@ -165,7 +206,12 @@
   <!-- =========================== Font dialog ========================== -->
   <div class="overlay" id="fontOverlay" hidden>
     <div class="modal modal--font" role="dialog" aria-modal="true" aria-labelledby="fontTitle">
-      <h3 class="modal__title" id="fontTitle">Editor Font</h3>
+      <h3 class="modal__title" id="fontTitle">Font</h3>
+
+      <div class="fontScope" id="fontScope" role="tablist" aria-label="Font scope">
+        <button class="fontScope__btn fontScope__btn--active" type="button" data-scope="editor" role="tab" aria-selected="true">Editor font</button>
+        <button class="fontScope__btn" type="button" data-scope="document" role="tab" aria-selected="false">Document font</button>
+      </div>
 
       <div class="fontGrid">
         <div class="fontGrid__left">
@@ -193,7 +239,7 @@
             <p class="fontPreview__note" id="fontNote" hidden></p>
           </div>
 
-          <label class="fontCheck">
+          <label class="fontCheck" id="fontLigatureRow">
             <input type="checkbox" id="fontLigatures" />
             <span>Enable ligatures</span>
           </label>
@@ -213,6 +259,7 @@
   <!-- ============================= Toasts ============================= -->
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
+  <script src="vendor/rich.bundle.js"></script>
   <script src="renderer/commands.js"></script>
   <script src="renderer/store.js"></script>
   <script src="renderer/editor.js"></script>
@@ -225,6 +272,7 @@
   <script src="renderer/statusbar.js"></script>
   <script src="renderer/markdown.js"></script>
   <script src="renderer/preview.js"></script>
+  <script src="renderer/rich.js"></script>
   <script src="renderer/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,242 @@
+'use strict';
+
+/**
+ * SaraText rich mode - engine entry point
+ *
+ * Bundled by scripts/build-rich.js into src/vendor/rich.bundle.js and
+ * exposed as `window.SaraRich`. The renderer's rich.js owns the DOM around
+ * this module; everything here is document-model work and knows nothing
+ * about the rest of the app.
+ */
+
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { EditorView } from 'prosemirror-view';
+import { keymap } from 'prosemirror-keymap';
+import { history, undoDepth, redoDepth } from 'prosemirror-history';
+import { baseKeymap } from 'prosemirror-commands';
+import { tableEditing, isInTable } from 'prosemirror-tables';
+
+import { schema, safeHref } from './schema.js';
+import { parseMarkdown } from './parse.js';
+import { serializeMarkdown } from './serialize.js';
+import { toPrintHTML } from './print.js';
+import { richCommands, editorKeymap, setLink, toggleTaskAt } from './commands.js';
+
+/* ------------------------------------------------------------------ *
+ * State snapshot for the ribbon + status bar
+ * ------------------------------------------------------------------ */
+
+function getStateInfo(state) {
+  const { $from, empty, from, to } = state.selection;
+
+  const markActive = (name) => {
+    if (empty) {
+      const stored = state.storedMarks;
+      if (stored) return stored.some((m) => m.type.name === name);
+      return $from.marks().some((m) => m.type.name === name);
+    }
+    return state.doc.rangeHasMark(from, to, schema.marks[name]);
+  };
+
+  let block = 'paragraph';
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.name === 'heading') { block = 'heading' + n.attrs.level; break; }
+    if (n.type.name === 'code_block') { block = 'codeBlock'; break; }
+  }
+
+  const lists = { bullet: false, ordered: false, task: false };
+  let quote = false;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.name === 'bullet_list') lists.bullet = true;
+    if (n.type.name === 'ordered_list') lists.ordered = true;
+    if (n.type.name === 'task_list') lists.task = true;
+    if (n.type.name === 'blockquote') quote = true;
+  }
+
+  return {
+    marks: {
+      strong: markActive('strong'),
+      em: markActive('em'),
+      code: markActive('code'),
+      strike: markActive('strike'),
+      link: markActive('link'),
+    },
+    block,
+    lists,
+    quote,
+    inTable: isInTable(state),
+    canUndo: undoDepth(state) > 0,
+    canRedo: redoDepth(state) > 0,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Editor factory
+ * ------------------------------------------------------------------ */
+
+/**
+ * @param {object}   opts
+ * @param {Element}  opts.mount    element that ProseMirror replaces with its editable
+ * @param {string}   opts.markdown initial document
+ * @param {Function} [opts.onChange] doc changed
+ * @param {Function} [opts.onState]  selection or document changed
+ * @param {Function} [opts.onLink]   Ctrl+click on a link
+ */
+export function createEditor({ mount, markdown = '', onChange, onState, onLink } = {}) {
+  const doc = parseMarkdown(markdown);
+  let view = null;
+
+  const plugins = [
+    history(),
+    tableEditing(),
+    keymap(editorKeymap),
+    keymap(baseKeymap),
+  ];
+
+  const state = EditorState.create({ doc, plugins });
+
+  const dispatchTransaction = (tr) => {
+    const next = view.state.apply(tr);
+    view.updateState(next);
+    if (tr.docChanged && onChange) onChange();
+    if (onState) onState(getStateInfo(next));
+  };
+
+  view = new EditorView(mount, {
+    state,
+    dispatchTransaction,
+    attributes: { class: 'richDoc', spellcheck: 'false' },
+    handleClickOn(v, pos, node, _nodePos, event) {
+      if (!(event.ctrlKey || event.metaKey)) return false;
+      const $pos = v.state.doc.resolve(pos);
+      const link = $pos.marks().find((m) => m.type.name === 'link')
+        || (node.marks || []).find((m) => m.type.name === 'link');
+      if (link && onLink) {
+        onLink(link.attrs.href);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  const api = {
+    view,
+
+    getMarkdown() {
+      return serializeMarkdown(view.state.doc);
+    },
+
+    getStats() {
+      const text = view.state.doc.textBetween(0, view.state.doc.content.size, '\n', ' ');
+      const words = (text.match(/\S+/g) || []).length;
+      const chars = text.replace(/\n/g, '').length;
+      return { words, chars };
+    },
+
+    getStateInfo() {
+      return getStateInfo(view.state);
+    },
+
+    getSelectedText() {
+      const { from, to } = view.state.selection;
+      return view.state.doc.textBetween(from, to, '\n');
+    },
+
+    hasSelection() {
+      return !view.state.selection.empty;
+    },
+
+    /** Run a named rich command. Returns true when it changed something. */
+    run(name, arg) {
+      if (name === 'link') return setLink(view, arg && arg.href, arg && arg.text);
+      if (name === 'toggleTask') return toggleTaskAt(view, arg);
+      const fn = richCommands[name];
+      if (!fn) return false;
+      let ok = false;
+      try {
+        ok = fn(view.state, view.dispatch, view, arg);
+      } catch (err) {
+        console.error('[saratext] rich command failed:', name, err);
+        ok = false;
+      }
+      return Boolean(ok);
+    },
+
+    /** Flip the checkbox of the task item that owns the given <li>. */
+    toggleTaskAt(li) {
+      if (!li) return false;
+      try {
+        const pos = view.posAtDOM(li, 0);
+        const $pos = view.state.doc.resolve(pos);
+        for (let d = $pos.depth; d > 0; d--) {
+          if ($pos.node(d).type.name === 'task_item') {
+            return toggleTaskAt(view, $pos.before(d));
+          }
+        }
+      } catch (err) {
+        console.error('[saratext] task toggle failed:', err);
+      }
+      return false;
+    },
+
+    insertText(text) {
+      if (!text) return;
+      const raw = String(text);
+      if (!/\n/.test(raw)) {
+        view.dispatch(view.state.tr.insertText(raw));
+        return;
+      }
+      // Pasted multi-line text becomes hard breaks inside the current
+      // block rather than literal newlines in a text node.
+      const nodes = [];
+      raw.split(/\r?\n/).forEach((line, i) => {
+        if (i) nodes.push(schema.nodes.hard_break.create());
+        if (line) nodes.push(schema.text(line));
+      });
+      const { from, to } = view.state.selection;
+      view.dispatch(view.state.tr.replaceWith(from, to, nodes));
+    },
+
+    deleteSelection() {
+      if (view.state.selection.empty) return;
+      view.dispatch(view.state.tr.deleteSelection());
+    },
+
+    setSelection(from, to = from) {
+      const max = view.state.doc.content.size;
+      const a = Math.max(0, Math.min(from, max));
+      const b = Math.max(0, Math.min(to, max));
+      try {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, a, b)));
+      } catch (err) {
+        /* position not text-selectable */
+      }
+    },
+
+    focus() {
+      view.focus();
+    },
+
+    destroy() {
+      try { view.destroy(); } catch (err) { /* already gone */ }
+    },
+  };
+
+  if (onState) onState(getStateInfo(state));
+  return api;
+}
+
+/* ------------------------------------------------------------------ *
+ * Public surface (window.SaraRich)
+ * ------------------------------------------------------------------ */
+
+export {
+  schema,
+  safeHref,
+  parseMarkdown,
+  serializeMarkdown,
+  toPrintHTML,
+  getStateInfo,
+};

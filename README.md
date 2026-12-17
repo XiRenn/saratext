@@ -1,7 +1,9 @@
 # SaraText
 
 A fast, minimal notepad for Windows, built with Electron. Dark and light themes,
-multi-document tabs, find & replace, autosave, and a full keyboard shortcut set.
+multi-document tabs, find & replace, autosave, a full keyboard shortcut set, and
+a Word-like rich text mode that edits the same markdown buffer as the source
+editor.
 
 ```bash
 npm install
@@ -36,6 +38,18 @@ each row is probed for actual availability so you can see what is really
 installed on this machine. A live sample renders as you pick. The size here
 multiplies with zoom rather than replacing it, so 110% zoom on a 17px font
 renders at 18.7px.
+
+**Rich text mode (Word-like)** — `Ctrl+Shift+R` swaps the source textarea for a
+WYSIWYG "paper" page with a formatting ribbon: headings, bold/italic/strikethrough,
+inline code, links, bulleted/numbered/task lists, blockquotes, code blocks,
+tables and horizontal rules, with Word-style shortcuts (`Ctrl+B`, `Ctrl+I`,
+`Ctrl+Alt+1/2/3`, `Ctrl+K`). The rich view is a second lens on the same
+markdown buffer — entering it parses the markdown, every edit serializes back
+to canonical markdown, and leaving it refreshes the textarea. Source mode is
+untouched, so the gutter, line numbers, find/replace and line operations keep
+working exactly as before. The Font dialog gains a **Document font** scope for
+the paper typography. `Ctrl+Shift+P` prints or exports the formatted document
+to PDF (always light paper, independent of the app theme).
 
 **Markdown preview** — `Ctrl+Shift+M` splits the pane and renders the document
 side by side; `Ctrl+Shift+E` gives the preview the whole window. Headings (ATX
@@ -73,6 +87,7 @@ fullscreen, custom dark-theme menu bar, native unsaved-changes guards.
 | `Ctrl+O` | Open file |
 | `Ctrl+S` | Save |
 | `Ctrl+Shift+S` | Save As |
+| `Ctrl+Shift+P` | Print / Export PDF |
 | `Ctrl+W` | Close tab |
 | `Ctrl+Shift+T` | Reopen closed tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
@@ -117,7 +132,25 @@ all scoped to the current selection.
 | `Ctrl+Shift+F` | Editor font |
 | `Ctrl+Shift+M` | Markdown preview: side by side |
 | `Ctrl+Shift+E` | Markdown preview: full pane |
+| `Ctrl+Shift+R` | Rich text mode (Word-like) |
 | `Ctrl+Space` | Command palette |
+
+### Rich mode
+| Shortcut | Action |
+|---|---|
+| `Ctrl+B` / `Ctrl+I` | Bold / italic |
+| `Ctrl+Shift+X` | Strikethrough |
+| `Ctrl+K` | Insert link |
+| `Ctrl+Alt+0` | Paragraph |
+| `Ctrl+Alt+1` / `2` / `3` | Heading 1 / 2 / 3 |
+| `Tab` / `Shift+Tab` | Nest / un-nest list item, next table cell, indent code |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo through the rich history |
+| `Ctrl+Click` a link | Open it (web links go to the browser) |
+
+Formatting commands also live in the **Format** menu, the command palette, the
+ribbon, and the right-click menu on the rich page. Source-only commands (line
+operations, go-to-line, text transforms) are greyed out in rich mode; Find from
+rich mode switches to source first.
 
 ### System
 | Shortcut | Action |
@@ -132,10 +165,19 @@ all scoped to the current selection.
 
 ```
 main.js                  Window lifecycle, filesystem access, dialogs,
-                         global hotkey, autosave storage, close guard
+                         print-to-PDF, global hotkey, autosave storage, close guard
 preload.js               contextBridge — the renderer's only privileged surface
+rich-src/                Rich-text engine source (bundled, not loaded directly)
+  schema.js              ProseMirror schema mirroring the markdown subset
+  parse.js               markdown -> rich doc (markdown-it tokens)
+  serialize.js           rich doc -> canonical markdown
+  commands.js            formatting commands, list/table/link/task logic, keymap
+  print.js               formatted HTML page for PDF export
+  index.js               createEditor() + public SaraRich surface
 src/
   index.html             App shell and markup
+  vendor/
+    rich.bundle.js       Built engine (npm run build:rich); one global: SaraRich
   styles/
     theme.css            Design tokens; both themes declared up front
     app.css              Component styles
@@ -148,13 +190,15 @@ src/
     palette.js           Command palette (fuzzy search)
     menubar.js           Custom menu bar
     contextmenu.js       Right-click menus (per-region item lists)
-    fontdialog.js        Editor font picker (family, size, ligatures)
+    fontdialog.js        Editor / Document font picker (family, size, ligatures)
     statusbar.js         Status bar
     markdown.js          Markdown -> DOM renderer (never builds HTML strings)
     preview.js           Preview pane: modes, re-render, link routing
+    rich.js              Rich view controller: mount, ribbon, paper font, clipboard
     app.js               Controller: registers commands, wires the UI
 scripts/
   make-icon.js           Regenerates assets/icon.png (no image deps)
+  build-rich.js          Bundles rich-src/ -> src/vendor/rich.bundle.js (esbuild)
   preview-server.js      Dev-only: serves the renderer for browser testing
   lib/cdp.js             Shared headless-Chromium/CDP client for the UI tests
   check-open-with.js     Shell "Open with" argv checks (npm run test:shell)
@@ -163,6 +207,7 @@ scripts/
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
+  test-rich.js           Rich mode suite: codec round-trip, editing, export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -173,11 +218,30 @@ label, accelerator and handler. The menu bar, the palette and the keyboard layer
 all read from that list, so a shortcut can never drift out of sync with the menu.
 Adding a feature means registering one entry.
 
-**A plain `<textarea>`, not a rich editor.** The textarea keeps the native caret,
-IME support, system undo and OS text shortcuts for free — exactly what a notepad
-needs. The gutter, current-line band and match highlighting are derived state
-painted alongside it. The trade-off is one shared undo stack across tabs, which
-matches Notepad++ behaviour.
+**A plain `<textarea>`, not a rich editor — and a separate rich view.** The
+textarea keeps the native caret, IME support, system undo and OS text shortcuts
+for free — exactly what a notepad needs, and what the VS Code-like features
+(gutter, line operations, go-to-line) are built on. Word-like formatting is a
+second view over the same markdown buffer rather than a replacement: the
+`<textarea>` stays mounted while the rich page is shown, `Doc.text` stays the
+single source of truth, and crossing between the two is an explicit parse /
+serialize at the boundary. The trade-off is one shared undo stack across tabs
+and per-view undo history, which matches Notepad++ behaviour.
+
+**The rich engine is a local bundle.** `rich-src/` is a ProseMirror schema whose
+nodes are exactly the markdown subset `markdown.js` renders. It is bundled by
+esbuild into `src/vendor/rich.bundle.js` — a classic script exposing one global
+(`SaraRich`) — so the renderer keeps its `<script src>` loading model and
+`script-src 'self'` CSP, and no runtime dependency ships. The serializer emits
+one canonical markdown style (so a mode switch never churns the file), and the
+regression suite asserts parse → serialize → parse is idempotent.
+
+**Printing renders a standalone page.** `toPrintHTML` serializes the rich
+document with the same schema into a self-contained light "paper" HTML page;
+the main process loads it in an offscreen window with JavaScript disabled and
+calls `printToPDF`. Raw HTML in a document is text (markdown-it runs with
+`html: false`) and `javascript:` / `data:` links never receive a link mark, so
+the exported page is inert.
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a
@@ -271,6 +335,15 @@ Regenerate the icon after editing `scripts/make-icon.js`:
 npm run icon
 ```
 
+Rebuild the rich-text engine after editing anything under `rich-src/`:
+
+```bash
+npm run build:rich     # esbuild -> src/vendor/rich.bundle.js
+```
+
+The committed bundle is what ships; `rich-src/` and the engine's dev
+dependencies (ProseMirror, markdown-it, esbuild) are build-time only.
+
 ### Building a distributable
 
 Packaging is handled by electron-builder. The output lands in `dist/`.
@@ -331,13 +404,14 @@ This is a development aid only — it is not part of the shipped app.
 ### Running the tests
 
 ```bash
-npm test                   # all five suites, plus the bridge check
+npm test                   # all six browser suites, plus the bridge check
 npm run test:shell         # shell "Open with" argv parsing (pure unit checks)
 npm run test:bridge        # the mock bridge the preview server injects parses
 npm run test:menu          # menu bar: every dropdown, every item, layering, keyboard
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
 npm run test:preview       # markdown rendering, layout modes, link routing
+npm run test:rich          # rich mode: round-trip codec, editing, save, PDF payload
 ```
 
 The suites are self-contained: the browser ones start their own copy of

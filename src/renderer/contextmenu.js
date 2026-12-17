@@ -407,6 +407,21 @@ const ContextMenu = (() => {
     'view.toggleWrap', 'view.font',
   ], { test: '.tab' });
 
+  // Right-click inside the rich (Word-like) page. Registered before the
+  // catch-all `app` context, which also matches `.editorWrap`.
+  register('rich', [
+    'edit.undo', 'edit.redo', '-',
+    'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll', '-',
+    '#Format', '-',
+    'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', '-',
+    'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
+    'format.bulletList', 'format.orderedList', 'format.taskList', '-',
+    'format.blockquote', 'format.codeBlock', 'format.horizontalRule', '-',
+    'format.table', '-',
+    '#View', '-',
+    'view.toggleRich', 'file.print', 'view.font',
+  ], { test: '.richPane' });
+
   register('app', [
     'file.new', 'file.open', '-',
     'file.save', 'file.saveAs', '-',

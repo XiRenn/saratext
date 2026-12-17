@@ -69,6 +69,16 @@ html[data-theme="dark"] {
   --scrollbar-hover: #4c525f;
 
   --caret:         #7aa2f7;
+
+  /* Rich document "paper" surface */
+  --paper-bg:      #23262e;
+  --paper-fg:      #e6e8ee;
+  --paper-muted:   #a7aebd;
+  --paper-border:  #343842;
+  --paper-shadow:  0 8px 30px rgba(0, 0, 0, 0.35);
+  --paper-canvas:  #17191e;
+  --paper-code-bg: #1a1c22;
+  --paper-rule:    #3d424d;
 }
 
 /* --------------------------------------------------------------- light --- */
@@ -114,6 +124,16 @@ html[data-theme="light"] {
   --scrollbar-hover: #a7aebd;
 
   --caret:         #3b6fd4;
+
+  /* Rich document "paper" surface */
+  --paper-bg:      #ffffff;
+  --paper-fg:      #1c2029;
+  --paper-muted:   #5a6272;
+  --paper-border:  #e1e4ea;
+  --paper-shadow:  0 6px 24px rgba(20, 26, 40, 0.10);
+  --paper-canvas:  #e9ecf2;
+  --paper-code-bg: #f4f5f8;
+  --paper-rule:    #d3d8e2;
 }
 
 /* ----------------------------------------------------------------- base --- */

@@ -5,6 +5,13 @@
  *
  * Family + size for the editor, with a live sample rendered in the
  * candidate font so the choice is made by looking rather than guessing.
+ * The dialog has two scopes:
+ *
+ *   - Editor   the monospace source textarea (family, size, ligatures)
+ *   - Document the rich "paper" typography (family, size)
+ *
+ * Each scope keeps its own staged draft, so flipping between them while
+ * browsing never mixes the two settings. Nothing commits until Apply.
  *
  * Two deliberate decisions:
  *
@@ -22,7 +29,8 @@
  *    sample only, so browsing does not disturb the document.
  *
  * Size here is *font size*, independent of zoom. The two multiply: the
- * editor renders at `fontSize * zoom / 100`.
+ * editor renders at `fontSize * zoom / 100`, the document at
+ * `docFontSize * zoom / 100`.
  */
 
 const FontDialog = (() => {
@@ -64,7 +72,13 @@ const FontDialog = (() => {
 
   const SIZES = [9, 10, 11, 12, 12.5, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32];
 
-  const SAMPLE = 'SaraText 0123 Oo Il1 {} () => // TODO';
+  const SAMPLE_EDITOR = 'SaraText 0123 Oo Il1 {} () => // TODO';
+  const SAMPLE_DOCUMENT = 'The quick brown fox jumps over the lazy dog.';
+
+  const DEFAULT_DRAFT = {
+    editor: { family: null, size: 12.5, ligatures: null },
+    document: { family: null, size: 16, ligatures: null },
+  };
 
   /** Present/absent verdict per family name, filled in by `probe()`. */
   const available = new Map();
@@ -73,9 +87,19 @@ const FontDialog = (() => {
   let els = null;
   let open = false;
   let onCommit = () => {};
+  let onClosed = () => {};
 
-  /** Staged state - what the dialog would apply, not what is applied. */
-  let draft = { family: null, size: 12.5, ligatures: null };
+  let scope = 'editor';
+  /** Staged state per scope - what the dialog would apply, not what is applied. */
+  let drafts = cloneDrafts(DEFAULT_DRAFT);
+
+  function cloneDrafts(src) {
+    return {
+      editor: { ...src.editor },
+      document: { ...src.document },
+    };
+  }
+  const cur = () => drafts[scope];
 
   /* ---------------------------------------------------------------- *
    * Setup
@@ -84,9 +108,10 @@ const FontDialog = (() => {
   function init(refs, options = {}) {
     els = refs;
     onCommit = options.onCommit || (() => {});
+    onClosed = options.onClosed || (() => { if (typeof Editor !== 'undefined') Editor.element.focus(); });
 
     els.familyInput.addEventListener('input', () => {
-      draft.family = els.familyInput.value.trim() || null;
+      cur().family = els.familyInput.value.trim() || null;
       markSelection();
       renderSample();
     });
@@ -94,8 +119,8 @@ const FontDialog = (() => {
     els.list.addEventListener('click', (e) => {
       const row = e.target.closest('.fontList__row');
       if (!row || row.dataset.missing === 'true') return;
-      draft.family = row.dataset.family === '(default)' ? null : row.dataset.family;
-      els.familyInput.value = draft.family || '';
+      cur().family = row.dataset.family === '(default)' ? null : row.dataset.family;
+      els.familyInput.value = cur().family || '';
       markSelection();
       renderSample();
     });
@@ -104,25 +129,33 @@ const FontDialog = (() => {
     els.sizeUp.addEventListener('click', () => stepSize(1));
     els.size.addEventListener('change', () => {
       const v = parseFloat(els.size.value);
-      if (Number.isFinite(v)) { draft.size = clampSize(v); els.size.value = draft.size; }
-      else els.size.value = draft.size;
+      if (Number.isFinite(v)) { cur().size = clampSize(v); els.size.value = cur().size; }
+      else els.size.value = cur().size;
       renderSample();
     });
 
     els.ligatures.addEventListener('change', () => {
-      draft.ligatures = els.ligatures.checked;
+      cur().ligatures = els.ligatures.checked;
       renderSample();
     });
 
+    if (els.scopeWrap) {
+      els.scopeWrap.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-scope]');
+        if (!btn) return;
+        setScope(btn.dataset.scope);
+      });
+    }
+
     els.apply.addEventListener('click', () => {
-      onCommit({ ...draft });
+      const d = cur();
+      onCommit({ scope, family: d.family, size: d.size, ligatures: d.ligatures });
       close();
     });
     els.cancel.addEventListener('click', close);
     els.reset.addEventListener('click', () => {
-      draft = { family: null, size: 12.5, ligatures: null };
+      drafts[scope] = { ...DEFAULT_DRAFT[scope] };
       syncControls();
-      renderSample();
     });
 
     // Clicking the scrim (not the dialog) dismisses.
@@ -147,14 +180,20 @@ const FontDialog = (() => {
   const clampSize = (v) => Math.round(Math.max(6, Math.min(72, v)) * 10) / 10;
 
   function stepSize(delta) {
-    const px = Math.max(0.5, draft.size * 0.05);
-    const idx = SIZES.findIndex((s) => s >= draft.size);
+    const d = cur();
+    const px = Math.max(0.5, d.size * 0.05);
+    const idx = SIZES.findIndex((s) => s >= d.size);
     let next;
-    if (delta > 0) next = idx === -1 ? draft.size + px : SIZES[Math.min(SIZES.length - 1, idx + (SIZES[idx] > draft.size ? 0 : 1))];
-    else next = idx <= 0 ? draft.size - px : SIZES[idx - 1];
-    draft.size = clampSize(next);
-    els.size.value = draft.size;
+    if (delta > 0) next = idx === -1 ? d.size + px : SIZES[Math.min(SIZES.length - 1, idx + (SIZES[idx] > d.size ? 0 : 1))];
+    else next = idx <= 0 ? d.size - px : SIZES[idx - 1];
+    d.size = clampSize(next);
+    els.size.value = d.size;
     renderSample();
+  }
+
+  function setScope(next) {
+    scope = next === 'document' ? 'document' : 'editor';
+    syncControls();
   }
 
   /* ---------------------------------------------------------------- *
@@ -277,7 +316,7 @@ const FontDialog = (() => {
   }
 
   function markSelection() {
-    const current = draft.family || '(default)';
+    const current = cur().family || '(default)';
     for (const row of els.list.querySelectorAll('.fontList__row')) {
       const on = row.dataset.family === current;
       row.classList.toggle('fontList__row--sel', on);
@@ -286,24 +325,39 @@ const FontDialog = (() => {
   }
 
   function renderSample() {
-    const stack = draft.family ? `"${draft.family}", var(--font-mono)` : 'var(--font-mono)';
+    const d = cur();
+    const isDoc = scope === 'document';
+    const fallback = isDoc ? 'Georgia, "Times New Roman", serif' : 'var(--font-mono)';
+    const stack = d.family ? `"${d.family}", ${fallback}` : fallback;
     els.sample.style.fontFamily = stack;
-    els.sample.style.fontSize = `${draft.size}px`;
-    els.sample.textContent = SAMPLE;
+    els.sample.style.fontSize = `${d.size}px`;
+    els.sample.textContent = isDoc ? SAMPLE_DOCUMENT : SAMPLE_EDITOR;
 
-    const missing = draft.family && available.get(draft.family) === false;
+    const missing = d.family && available.get(d.family) === false;
     els.note.textContent = missing
-      ? `"${draft.family}" is not installed — it will fall back to the default.`
+      ? `"${d.family}" is not installed — it will fall back to the default.`
       : '';
     els.note.hidden = !missing;
 
-    els.sizeLabel.textContent = `${draft.size} px`;
+    els.sizeLabel.textContent = `${d.size} px`;
   }
 
   function syncControls() {
-    els.familyInput.value = draft.family || '';
-    els.size.value = draft.size;
-    els.ligatures.checked = Boolean(draft.ligatures);
+    const d = cur();
+    const isDoc = scope === 'document';
+
+    if (els.scopeWrap) {
+      for (const btn of els.scopeWrap.querySelectorAll('[data-scope]')) {
+        const on = btn.dataset.scope === scope;
+        btn.classList.toggle('fontScope__btn--active', on);
+        btn.setAttribute('aria-selected', String(on));
+      }
+    }
+    if (els.ligatureRow) els.ligatureRow.hidden = isDoc;
+
+    els.familyInput.value = d.family || '';
+    els.size.value = d.size;
+    els.ligatures.checked = Boolean(d.ligatures);
     markSelection();
     renderSample();
   }
@@ -312,10 +366,27 @@ const FontDialog = (() => {
    * Open / close
    * ---------------------------------------------------------------- */
 
-  function openWith({ family = null, size = 12.5, ligatures = null } = {}) {
+  /**
+   * @param {object} [opts]
+   * @param {'editor'|'document'} [opts.scope]
+   * @param {object} [opts.editor]   { family, size, ligatures }
+   * @param {object} [opts.document] { family, size }
+   * Legacy callers may pass { family, size, ligatures } directly for the
+   * editor scope.
+   */
+  function openWith(opts = {}) {
     if (open) return;
     open = true;
-    draft = { family, size, ligatures };
+
+    const legacy = !opts.editor && !opts.document && ('family' in opts || 'size' in opts || 'ligatures' in opts);
+    drafts = cloneDrafts(DEFAULT_DRAFT);
+    if (legacy) {
+      drafts.editor = { family: opts.family ?? null, size: opts.size ?? 12.5, ligatures: opts.ligatures ?? null };
+    } else {
+      if (opts.editor) drafts.editor = { ...drafts.editor, ...opts.editor };
+      if (opts.document) drafts.document = { ...drafts.document, ...opts.document };
+    }
+    scope = opts.scope === 'document' ? 'document' : 'editor';
 
     buildList();
     syncControls();
@@ -329,14 +400,14 @@ const FontDialog = (() => {
     if (!open) return;
     open = false;
     els.overlay.hidden = true;
-    Editor.element.focus();
+    onClosed();
   }
 
   const isOpen = () => open;
 
   return {
     init, open: openWith, close, isOpen,
-    get draft() { return { ...draft }; },
+    get draft() { return { ...cur(), scope }; },
     get available() { return Object.fromEntries(available); },
   };
 })();

@@ -1,0 +1,695 @@
+'use strict';
+
+/**
+ * Rich (Word-like) mode regression test.
+ *
+ * Drives the renderer in headless Chromium over CDP and asserts:
+ *
+ *   CODEC
+ *     1. markdown -> rich doc -> markdown is idempotent on a full fixture
+ *        (headings, emphasis, lists, tasks, quote, fence, table, rule, image),
+ *     2. task lists parse to task_item nodes with the right checked state,
+ *        and a mixed list keeps both item kinds,
+ *     3. hostile input stays inert: raw HTML is text, javascript:/data:
+ *        links never get a link mark.
+ *
+ *   MODE SWITCHING
+ *     4. Ctrl+Shift+R enters rich mode: source pane + gutter leave the
+ *        layout, the ribbon and the paper page appear, markdown renders,
+ *     5. Ctrl+Shift+R returns to source with the serialized buffer intact
+ *        (existing VS Code features - gutter, find - still work),
+ *     6. the view mode is per tab and survives a tab switch.
+ *
+ *   EDITING
+ *     7. ribbon Bold formats the selection and the markdown buffer updates,
+ *     8. Ctrl+B formats from the keyboard,
+ *     9. the block-style select switches paragraph -> heading -> paragraph,
+ *    10. list commands build bullet / task lists; clicking the task box
+ *        toggles checked state and writes `- [x]`,
+ *    11. table insert / add row / delete work and round-trip to GFM,
+ *    12. undo / redo go through the rich history, not the browser's.
+ *
+ *   PIPELINE
+ *    13. the debounced sync pushes serialized markdown into Doc.text,
+ *        and Save writes exactly that buffer,
+ *    14. Print / Export PDF hands main a formatted HTML page (never raw
+ *        markdown, never executable markup),
+ *    15. the status bar reports words in rich mode,
+ *    16. Find from rich mode routes back to source mode,
+ *    17. the document font scope applies to the paper typography,
+ *    18. registry / menu / context-menu wiring, including source-only
+ *        commands being disabled in rich mode,
+ *    19. zero console errors.
+ *
+ * Usage:  node scripts/test-rich.js
+ * Exit code 0 = healthy, 1 = at least one failure.
+ * Verification only - not shipped.
+ */
+
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { launch, sleep } = require('./lib/cdp');
+
+const PORT = Number(process.env.PORT || 5199);
+const DEBUG_PORT = Number(process.env.DEBUG_PORT || 9405);
+const PREVIEW = path.join(__dirname, 'preview-server.js');
+
+/* ------------------------------------------------------------------ *
+ * Fixtures
+ * ------------------------------------------------------------------ */
+
+const MD = [
+  '# SaraText',
+  '',
+  'Intro with **bold**, *italic*, `code`, ~~struck~~ and a [link](https://example.com).',
+  '',
+  '## Lists',
+  '',
+  '- one',
+  '- two',
+  '  - nested',
+  '- [x] done',
+  '- [ ] todo',
+  '',
+  '1. first',
+  '2. second',
+  '',
+  '> quoted **text**',
+  '',
+  '```js',
+  'const a = 1;',
+  '```',
+  '',
+  '| Layer | Tech |',
+  '| --- | --- |',
+  '| Mono | pnpm |',
+  '',
+  '---',
+  '',
+  '![alt text](missing.png)',
+].join('\n');
+
+const HOSTILE = [
+  '# Hostile',
+  '',
+  '<script>window.__pwned = true</script>',
+  '',
+  '[safe](https://example.com)',
+  '[js](javascript:window.__pwned=true)',
+  '[data](data:text/html,<script>alert(1)</script>)',
+].join('\n');
+
+/* ------------------------------------------------------------------ *
+ * Reporting
+ * ------------------------------------------------------------------ */
+
+const failures = [];
+let checks = 0;
+const note = (ok, msg) => {
+  checks++;
+  if (!ok) failures.push(msg);
+  return ok ? 'PASS' : 'FAIL';
+};
+const line = (label, ok, detail = '') =>
+  console.log(`${label.padEnd(12)} ${note(ok, label)}${detail ? `  ${detail}` : ''}`);
+
+/* ------------------------------------------------------------------ */
+
+(async () => {
+  const server = spawn(process.execPath, [PREVIEW], {
+    env: { ...process.env, PORT: String(PORT) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await sleep(700);
+
+  const cdp = await launch({ port: PORT, debugPort: DEBUG_PORT, windowSize: '1400,940', label: 'rich' });
+  const { ev } = cdp;
+
+  await sleep(2600);
+  console.log('\n=== SaraText rich mode ===\n');
+
+  /** A genuine key press with CDP modifiers (Alt 1, Ctrl 2, Meta 4, Shift 8). */
+  const press = async (key, code, vk, modifiers = 0) => {
+    const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
+    await sleep(90);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    await sleep(240);
+  };
+
+  const clickSel = async (sel) => {
+    const c = await cdp.centre(sel);
+    if (!c) return false;
+    await cdp.click(c.x, c.y);
+    await sleep(160);
+    return true;
+  };
+
+  // Page-side helpers: select text inside the rich document, read the DOM.
+  await ev(`(() => {
+    window.__sel = (needle, occurrence = 0) => {
+      const c = Rich.controller;
+      if (!c) return false;
+      const doc = c.view.state.doc;
+      let hit = -1;
+      let count = 0;
+      doc.descendants((node, pos) => {
+        if (hit >= 0) return false;
+        if (node.isText) {
+          let idx = -1;
+          let from = 0;
+          while ((idx = node.text.indexOf(needle, from)) !== -1) {
+            if (count === occurrence) { hit = pos + idx; return false; }
+            count++;
+            from = idx + 1;
+          }
+        }
+        return true;
+      });
+      if (hit < 0) return false;
+      c.setSelection(hit, hit + needle.length);
+      c.focus();
+      return true;
+    };
+    window.__docInfo = () => {
+      const root = document.querySelector('.richDoc');
+      if (!root) return null;
+      const n = (sel) => root.querySelectorAll(sel).length;
+      return {
+        h1: n('h1'), h2: n('h2'), p: n('p'), ul: n('ul'), ol: n('ol'), li: n('li'),
+        strong: n('strong'), em: n('em'), s: n('s'), code: n('code'),
+        blockquote: n('blockquote'), pre: n('pre'), table: n('table'),
+        th: n('th'), td: n('td'), hr: n('hr'), a: n('a'),
+        task: n('li.rich-task'), taskDone: n('li.rich-task--done'),
+        img: n('img:not(.ProseMirror-separator)'), placeholder: n('.rich-img'),
+        text: root.textContent,
+      };
+    };
+    window.__mode = () => {
+      const wrap = document.getElementById('editorWrap');
+      const pane = document.getElementById('richPane');
+      const ed = document.getElementById('editorPane');
+      const gut = document.getElementById('gutter');
+      return {
+        mode: wrap.dataset.mode,
+        paneHidden: pane.hidden,
+        paneDisplay: getComputedStyle(pane).display,
+        edDisplay: getComputedStyle(ed).display,
+        gutterDisplay: getComputedStyle(gut).display,
+        view: Docs.active().view,
+        textarea: document.getElementById('editor').value,
+        docText: Docs.active().text,
+        dirty: Docs.isDirty(Docs.active()),
+        words: document.getElementById('statLnCol').textContent,
+      };
+    };
+    return true;
+  })()`);
+
+  /* ================================================================ *
+   * 1-3. Codec
+   * ================================================================ */
+
+  const codec = await ev(`(() => {
+    const S = window.SaraRich;
+    const s1 = S.serializeMarkdown(S.parseMarkdown(${JSON.stringify(MD)}));
+    const s2 = S.serializeMarkdown(S.parseMarkdown(s1));
+    const d = S.parseMarkdown(${JSON.stringify(MD)});
+    const types = d.content.content.map((n) => n.type.name);
+    const tasks = S.parseMarkdown('- [x] done\\n- [ ] todo');
+    const taskList = tasks.firstChild;
+    const mixed = S.parseMarkdown('- [x] done\\n- plain').firstChild;
+    const linkDoc = S.parseMarkdown(${JSON.stringify(HOSTILE)});
+    let links = 0;
+    let jsLinks = 0;
+    linkDoc.descendants((node) => {
+      for (const m of node.marks || []) {
+        if (m.type.name === 'link') {
+          links++;
+          if (/^(javascript|data|vbscript):/i.test(m.attrs.href)) jsLinks++;
+        }
+      }
+    });
+    const printHtml = S.toPrintHTML(${JSON.stringify(HOSTILE)}, { title: 'x' });
+    return {
+      stable: s1 === s2,
+      canonical: s1 === ${JSON.stringify(MD)},
+      types,
+      taskType: taskList.type.name,
+      taskItems: taskList.content.content.map((i) => [i.type.name, i.attrs.checked]),
+      mixedType: mixed.type.name,
+      mixedItems: mixed.content.content.map((i) => i.type.name),
+      links, jsLinks,
+      printHasScript: /<script/i.test(printHtml),
+      printHasHeading: /<h1/i.test(printHtml),
+      safeNull: S.safeHref('javascript:alert(1)') === null,
+    };
+  })()`);
+
+  line('roundtrip', codec.stable && codec.canonical,
+    `parse->serialize is idempotent and matches the canonical fixture (${codec.types.length} blocks)`);
+  line('tasks', codec.taskType === 'task_list'
+    && codec.taskItems.length === 2
+    && codec.taskItems[0][0] === 'task_item' && codec.taskItems[0][1] === true
+    && codec.taskItems[1][1] === false
+    && codec.mixedType === 'bullet_list' && codec.mixedItems.join() === 'task_item,list_item',
+    `task_list=${JSON.stringify(codec.taskItems)} mixed=${codec.mixedType}[${codec.mixedItems}]`);
+  line('safety', codec.links === 1 && codec.jsLinks === 0 && codec.safeNull
+    && !codec.printHasScript && codec.printHasHeading,
+    `${codec.links} live link, ${codec.jsLinks} dangerous links, print html inert`);
+
+  /* ================================================================ *
+   * 4. Enter rich mode with the real shortcut
+   * ================================================================ */
+
+  await ev(`(async () => {
+    Commands.run('file.new');
+    await new Promise((r) => setTimeout(r, 250));
+    Editor.setText(${JSON.stringify(MD)});
+    Editor.element.focus();
+    await new Promise((r) => setTimeout(r, 300));
+    return true;
+  })()`);
+
+  await press('R', 'KeyR', 82, 2 | 8);   // Ctrl+Shift+R
+
+  const entered = await ev(`(() => {
+    const m = window.__mode();
+    const info = window.__docInfo();
+    const ribbon = document.getElementById('richRibbon');
+    const paper = document.querySelector('.richPaper');
+    const pr = paper ? paper.getBoundingClientRect() : null;
+    return {
+      ...m, info,
+      ribbonVisible: ribbon.getBoundingClientRect().height,
+      paperWidth: pr ? Math.round(pr.width) : 0,
+      ribbonButtons: ribbon.querySelectorAll('[data-cmd]').length,
+    };
+  })()`);
+
+  line('enter', entered.mode === 'rich' && entered.paneDisplay === 'flex' && !entered.paneHidden
+    && entered.edDisplay === 'none' && entered.gutterDisplay === 'none'
+    && entered.ribbonVisible > 20 && entered.paperWidth > 400 && entered.ribbonButtons >= 15,
+    `mode=${entered.mode} source=${entered.edDisplay} gutter=${entered.gutterDisplay} ribbon=${Math.round(entered.ribbonVisible)}px paper=${entered.paperWidth}px buttons=${entered.ribbonButtons}`);
+
+  line('render', entered.info && entered.info.h1 === 1 && entered.info.h2 === 1
+    && entered.info.strong === 2 && entered.info.em === 1 && entered.info.s === 1
+    && entered.info.blockquote === 1 && entered.info.pre === 1
+    && entered.info.table === 1 && entered.info.th === 2 && entered.info.td === 2
+    && entered.info.hr === 1 && entered.info.a === 1 && entered.info.task === 2
+    && entered.info.taskDone === 1 && entered.info.img === 0 && entered.info.placeholder === 1,
+    `h1=${entered.info.h1} h2=${entered.info.h2} strong=${entered.info.strong} em=${entered.info.em} tasks=${entered.info.task}/${entered.info.taskDone} table=${entered.info.table} img=${entered.info.img}`);
+
+  line('words', /^\d[\d,]* words?$/.test(entered.words.trim()),
+    `status bar reports "${entered.words.trim()}"`);
+
+  /* ================================================================ *
+   * 7-8. Formatting: ribbon click + Ctrl+B
+   * ================================================================ */
+
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.bold"]');
+  await sleep(260);
+
+  const afterRibbonBold = await ev(`(() => {
+    const root = document.querySelector('.richDoc');
+    const first = root.querySelector('p');
+    return {
+      strong: first ? first.querySelectorAll('strong').length : 0,
+      text: Docs.active().text,
+      active: document.querySelector('[data-cmd="format.bold"]').classList.contains('ribbon__btn--active'),
+      html: first ? first.innerHTML : '',
+    };
+  })()`);
+  line('ribbon-bold', afterRibbonBold.strong >= 1 && /\*\*Intro\*\*/.test(afterRibbonBold.text) && afterRibbonBold.active,
+    `strong=${afterRibbonBold.strong} active=${afterRibbonBold.active} md has **Intro**`);
+
+  // Undo the ribbon bold so the next assertion starts from plain text.
+  await ev(`Commands.run('edit.undo')`);
+  await sleep(200);
+
+  await ev(`window.__sel('Intro')`);
+  await press('b', 'KeyB', 66, 2);   // Ctrl+B
+  await sleep(260);
+
+  const afterKeyBold = await ev(`(() => {
+    const first = document.querySelector('.richDoc p');
+    return {
+      strong: first ? first.querySelectorAll('strong').length : 0,
+      text: Docs.active().text,
+      active: document.querySelector('[data-cmd="format.bold"]').classList.contains('ribbon__btn--active'),
+    };
+  })()`);
+  line('ctrl-b', afterKeyBold.strong >= 1 && /\*\*Intro\*\*/.test(afterKeyBold.text) && afterKeyBold.active,
+    `strong=${afterKeyBold.strong} active=${afterKeyBold.active}`);
+
+  // Ctrl+Z must undo through the rich history (not the browser's).
+  // The paragraph keeps its original **bold**, so only Intro loses strong.
+  await press('z', 'KeyZ', 90, 2);
+  await sleep(220);
+  const afterUndoKey = await ev(`(() => {
+    const first = document.querySelector('.richDoc p');
+    return { strong: first ? first.querySelectorAll('strong').length : 0, text: Docs.active().text };
+  })()`);
+  line('ctrl-z', afterUndoKey.strong === 1 && !/\*\*Intro\*\*/.test(afterUndoKey.text),
+    `Intro un-bolded via keyboard (strong left in paragraph: ${afterUndoKey.strong} = the original **bold**)`);
+
+  /* ================================================================ *
+   * 9. Block style select
+   * ================================================================ */
+
+  await ev(`(() => {
+    window.__sel('Intro');
+    const sel = document.getElementById('richBlock');
+    sel.value = 'format.heading2';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await sleep(250);
+  const asHeading = await ev(`(() => {
+    const h2s = [...document.querySelectorAll('.richDoc h2')];
+    return { count: h2s.length, hasIntro: h2s.some((h) => h.textContent.includes('Intro')), text: Docs.active().text };
+  })()`);
+
+  await ev(`(() => {
+    window.__sel('Intro');
+    const sel = document.getElementById('richBlock');
+    sel.value = 'format.paragraph';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await sleep(250);
+  const backToP = await ev(`(() => {
+    const ps = [...document.querySelectorAll('.richDoc p')];
+    return { count: ps.length, hasIntro: ps.some((p) => p.textContent.includes('Intro')) };
+  })()`);
+
+  line('heading', asHeading.count === 2 && asHeading.hasIntro && /^## Intro/m.test(asHeading.text)
+    && backToP.hasIntro,
+    `h2=${asHeading.count} with Intro, then back to paragraph (${backToP.count} p)`);
+
+  /* ================================================================ *
+   * 10. Lists + task checkbox
+   * ================================================================ */
+
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.bulletList"]');
+  await sleep(220);
+  const bullet = await ev(`(() => {
+    const item = [...document.querySelectorAll('.richDoc li')].find((li) => li.textContent.includes('Intro'));
+    return { inList: Boolean(item), md: Docs.active().text };
+  })()`);
+
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.taskList"]');
+  await sleep(220);
+  const taskBefore = await ev(`(() => {
+    const item = [...document.querySelectorAll('.richDoc li.rich-task')].find((li) => li.textContent.includes('Intro'));
+    return { found: Boolean(item), done: item ? item.classList.contains('rich-task--done') : null, md: Docs.active().text };
+  })()`);
+
+  const box = await cdp.centre('.richDoc li.rich-task .rich-task__box');
+  if (box) await cdp.click(box.x, box.y);
+  await sleep(260);
+  const taskAfter = await ev(`(() => {
+    const item = [...document.querySelectorAll('.richDoc li.rich-task')].find((li) => li.textContent.includes('Intro'));
+    return {
+      done: item ? item.classList.contains('rich-task--done') : null,
+      md: Docs.active().text,
+    };
+  })()`);
+
+  line('lists', bullet.inList && /^- Intro/m.test(bullet.md)
+    && taskBefore.found && taskBefore.done === false && /^- \[ \] Intro/m.test(taskBefore.md)
+    && taskAfter.done === true && /^- \[x\] Intro/m.test(taskAfter.md),
+    `bullet=${bullet.inList} task=${taskBefore.found} checked ${taskBefore.done}->${taskAfter.done}`);
+
+  // Lift the task item back out to a paragraph for the table checks.
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.taskList"]');
+  await sleep(200);
+
+  /* ================================================================ *
+   * 11-12. Table + undo/redo
+   * ================================================================ */
+
+  await ev(`window.__sel('Intro')`);
+  await clickSel('[data-cmd="format.table"]');
+  await sleep(240);
+  // The table is inserted where the caret was (the first block), so it is
+  // the first table in the DOM; the fixture's own table is the second.
+  const table1 = await ev(`(() => {
+    const tables = [...document.querySelectorAll('.richDoc table')];
+    return { tables: tables.length, rows: tables[0] ? tables[0].querySelectorAll('tr').length : 0, md: Docs.active().text };
+  })()`);
+
+  await ev(`Commands.run('format.tableAddRow')`);
+  await sleep(200);
+  const table2 = await ev(`(() => {
+    const tables = [...document.querySelectorAll('.richDoc table')];
+    return { rows: tables[0] ? tables[0].querySelectorAll('tr').length : 0 };
+  })()`);
+
+  await ev(`Commands.run('format.tableDelete')`);
+  await sleep(200);
+  const table3 = await ev(`document.querySelectorAll('.richDoc table').length`);
+  await ev(`Commands.run('edit.undo')`);
+  await sleep(200);
+  const table4 = await ev(`document.querySelectorAll('.richDoc table').length`);
+  await ev(`Commands.run('edit.redo')`);
+  await sleep(200);
+  const table5 = await ev(`document.querySelectorAll('.richDoc table').length`);
+
+  line('table', table1.tables === 2 && table1.rows === 3 && table2.rows === 4
+    && /\| --- \| --- \| --- \|/.test(table1.md)
+    && table3 === 1 && table4 === 2 && table5 === 1,
+    `inserted 3x3 (tables=${table1.tables}), add row -> ${table2.rows}, delete -> ${table3}, undo -> ${table4}, redo -> ${table5}`);
+
+  /* ================================================================ *
+   * 13. Sync + save use the serialized markdown
+   * ================================================================ */
+
+  await ev(`(async () => {
+    // Collapse to a caret after "Intro", then type - insertText replaces
+    // the selection, so leaving "Intro" selected would overwrite it.
+    window.__sel('Intro');
+    const c = Rich.controller;
+    const sel = c.view.state.selection;
+    c.setSelection(sel.to, sel.to);
+    c.insertText(' (edited)');
+    await new Promise((r) => setTimeout(r, 300));
+    window.__saved = null;
+    const orig = window.sara.saveFile;
+    window.sara.saveFile = async (p) => { window.__saved = p; return { ok: true, path: 'C:/mock/rich.md' }; };
+    await Commands.run('file.save');
+    window.sara.saveFile = orig;
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  })()`);
+
+  const sync = await ev(`(() => {
+    const live = Rich.getMarkdown();
+    const doc = Docs.active();
+    return {
+      same: live === doc.text,
+      hasEdit: doc.text.includes('Intro (edited)'),
+      savedSame: Boolean(window.__saved) && window.__saved.contents === live,
+      savedName: window.__saved ? window.__saved.suggestedName : null,
+      dirty: Docs.isDirty(doc),
+      name: doc.name,
+    };
+  })()`);
+  line('sync+save', sync.same && sync.hasEdit && sync.savedSame && !sync.dirty,
+    `doc.text matches serialized markdown, save wrote the same buffer (${sync.name})`);
+
+  /* ================================================================ *
+   * 14. Print / Export PDF payload
+   * ================================================================ */
+
+  await ev(`(async () => {
+    window.__printed = null;
+    await Commands.run('file.print');
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  })()`);
+
+  const printed = await ev(`(() => {
+    const p = window.__printed;
+    if (!p) return null;
+    return {
+      len: p.html.length,
+      hasH1: /<h1[^>]*>SaraText<\\/h1>/.test(p.html),
+      hasTable: /<table/.test(p.html),
+      hasStrong: /<strong>/.test(p.html),
+      noRawMarkdown: !p.html.includes('## Lists'),
+      noScript: !/<script/i.test(p.html),
+      paper: /background:\\s*#ffffff/i.test(p.html),
+      name: p.suggestedName,
+    };
+  })()`);
+
+  line('print', Boolean(printed) && printed.hasH1 && printed.hasTable && printed.hasStrong
+    && printed.noRawMarkdown && printed.noScript && printed.paper && /\.pdf$/.test(printed.name || ''),
+    printed ? `${printed.len} bytes, h1/table/strong rendered, suggested "${printed.name}"` : 'no print payload');
+
+  /* ================================================================ *
+   * 16. Find from rich mode routes to source
+   * ================================================================ */
+
+  await ev(`Commands.run('search.find')`);
+  await sleep(300);
+  const routed = await ev(`(() => {
+    const m = window.__mode();
+    return { mode: m.mode, view: m.view, findbar: !document.getElementById('findbar').hidden, text: m.textarea };
+  })()`);
+  await ev(`Commands.run('search.close')`);
+
+  line('find-route', routed.mode === 'edit' && routed.view === 'edit' && routed.findbar
+    && routed.text.includes('Intro (edited)') && routed.text.includes('**bold**'),
+    `Ctrl+F routed to source (mode=${routed.mode}), textarea carries the rich edits`);
+
+  /* ================================================================ *
+   * 5. Back in source: VS Code features still work
+   * ================================================================ */
+
+  const source = await ev(`(() => {
+    const m = window.__mode();
+    const gutterLines = document.querySelectorAll('#gutter .gutter__line').length;
+    return {
+      mode: m.mode, paneHidden: m.paneHidden, edDisplay: m.edDisplay, gutterDisplay: m.gutterDisplay,
+      gutterLines, text: m.textarea,
+    };
+  })()`);
+  line('source', source.mode === 'edit' && source.paneHidden && source.edDisplay !== 'none'
+    && source.gutterDisplay !== 'none' && source.gutterLines > 5
+    && source.text.includes('# SaraText') && source.text.includes('- [x] done'),
+    `mode=${source.mode} gutter lines=${source.gutterLines}, markdown intact`);
+
+  /* ================================================================ *
+   * 6. Per-tab mode memory
+   * ================================================================ */
+
+  await ev(`(async () => {
+    Commands.run('view.toggleRich');        // tab A -> rich
+    await new Promise((r) => setTimeout(r, 220));
+    Commands.run('file.new');               // tab B -> source
+    await new Promise((r) => setTimeout(r, 220));
+    window.__tabB = window.__mode();
+    Commands.run('tabs.prev');              // back to A
+    await new Promise((r) => setTimeout(r, 260));
+    window.__tabA = window.__mode();
+    Commands.run('tabs.next');              // to B again
+    await new Promise((r) => setTimeout(r, 220));
+    window.__tabB2 = window.__mode();
+    return true;
+  })()`);
+
+  const tabs = await ev(`({ b: window.__tabB, a: window.__tabA, b2: window.__tabB2 })`);
+  line('per-tab', tabs.b.mode === 'edit' && tabs.b.view === 'edit'
+    && tabs.a.mode === 'rich' && tabs.a.view === 'rich' && tabs.b2.mode === 'edit'
+    && tabs.a.paneHidden === false && tabs.b.paneHidden === true,
+    `B=${tabs.b.mode}, A=${tabs.a.mode}, B again=${tabs.b2.mode}`);
+
+  /* ================================================================ *
+   * 17. Document font scope
+   * ================================================================ */
+
+  await ev(`(async () => {
+    Commands.run('tabs.prev');              // back to rich tab A
+    await new Promise((r) => setTimeout(r, 260));
+    Commands.run('view.font');
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  })()`);
+
+  const dialog = await ev(`(() => {
+    const active = document.querySelector('#fontScope .fontScope__btn--active');
+    const ligHidden = document.getElementById('fontLigatureRow').hidden;
+    const input = document.getElementById('fontSize');
+    input.value = '20';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('fontApply').click();
+    return {
+      open: !document.getElementById('fontOverlay').hidden,
+      scope: active ? active.dataset.scope : null,
+      ligHidden,
+    };
+  })()`);
+  await sleep(220);
+
+  const fontApplied = await ev(`(() => {
+    const pane = document.getElementById('richPane');
+    const doc = document.querySelector('.richDoc');
+    return {
+      closed: document.getElementById('fontOverlay').hidden,
+      varSize: pane.style.getPropertyValue('--doc-font-size'),
+      computed: doc ? getComputedStyle(doc).fontSize : null,
+      pref: Store.get('docFontSize'),
+    };
+  })()`);
+  line('doc-font', dialog.scope === 'document' && dialog.ligHidden && fontApplied.closed
+    && fontApplied.varSize === '20px' && fontApplied.computed === '20px' && fontApplied.pref === 20,
+    `scope=${dialog.scope} -> --doc-font-size=${fontApplied.varSize} (computed ${fontApplied.computed})`);
+  await ev(`Commands.run('view.resetFont')`);
+
+  /* ================================================================ *
+   * 18. Registry / menu / context wiring
+   * ================================================================ */
+
+  const wiring = await ev(`(() => {
+    const menuIds = Commands.menuLayout.find((m) => m.label === 'Format');
+    const viewMenu = Commands.menuLayout.find((m) => m.label === 'View');
+    const fileMenu = Commands.menuLayout.find((m) => m.label === 'File');
+    const richCtx = ContextMenu.layout('rich');
+    const inRich = {
+      boldEnabled: Commands.get('format.bold').enabled(),
+      deleteLineEnabled: Commands.get('edit.deleteLine').enabled(),
+      goToLineEnabled: Commands.get('search.goToLine').enabled(),
+      trimEnabled: Commands.get('edit.trimTrailing').enabled(),
+    };
+    Commands.run('view.toggleRich');     // back to source
+    const inSource = {
+      boldEnabled: Commands.get('format.bold').enabled(),
+      deleteLineEnabled: Commands.get('edit.deleteLine').enabled(),
+      goToLineEnabled: Commands.get('search.goToLine').enabled(),
+    };
+    Commands.run('view.toggleRich');     // restore rich
+    return {
+      accelRich: Commands.get('view.toggleRich').accel,
+      accelPrint: Commands.get('file.print').accel,
+      accelBold: Commands.get('format.bold').accel,
+      formatMenu: menuIds ? menuIds.items.length : 0,
+      viewHasRich: viewMenu ? viewMenu.items.includes('view.toggleRich') : false,
+      fileHasPrint: fileMenu ? fileMenu.items.includes('file.print') : false,
+      richCtx: richCtx.length,
+      richCtxBold: richCtx.includes('format.bold'),
+      inRich, inSource,
+    };
+  })()`);
+
+  line('wiring', wiring.accelRich === 'ctrl+shift+r' && wiring.accelPrint === 'ctrl+shift+p'
+    && wiring.accelBold === 'ctrl+b'
+    && wiring.formatMenu >= 20 && wiring.viewHasRich && wiring.fileHasPrint
+    && wiring.richCtxBold && wiring.richCtx >= 20
+    && wiring.inRich.boldEnabled && !wiring.inRich.deleteLineEnabled
+    && !wiring.inRich.goToLineEnabled && !wiring.inRich.trimEnabled
+    && !wiring.inSource.boldEnabled && wiring.inSource.deleteLineEnabled
+    && wiring.inSource.goToLineEnabled,
+    `Format menu=${wiring.formatMenu} items, rich ctx=${wiring.richCtx} items; source-only commands greyed in rich mode`);
+
+  /* ================================================================ *
+   * 19. Console health
+   * ================================================================ */
+
+  const errs = cdp.consoleErrors.slice();
+  line('console', errs.length === 0, errs.length ? errs.join(' | ') : 'the renderer stayed silent');
+
+  /* ================================================================ */
+
+  await cdp.close();
+  try { server.kill(); } catch { /* already gone */ }
+
+  console.log(`\n${failures.length ? 'FAILED: ' + failures.join('; ') : `All ${checks} checks passed.`}\n`);
+  process.exit(failures.length ? 1 : 0);
+})().catch((err) => {
+  console.error('\nrich suite crashed:', err);
+  process.exit(1);
+});

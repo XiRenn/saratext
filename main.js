@@ -538,6 +538,59 @@ function registerIPC() {
     }
   });
 
+  /**
+   * Print / Export PDF for the rich document.
+   *
+   * The renderer hands over a self-contained HTML page (built from the
+   * rich schema, always light "paper" styling). It is rendered in an
+   * offscreen window with JavaScript disabled - the page is plain markup
+   * and styles, so nothing in it needs to run - and printed to A4 PDF.
+   * The temp file is removed on every exit path.
+   */
+  ipcMain.handle('file:print-pdf', async (_e, payload = {}) => {
+    const html = typeof payload.html === 'string' ? payload.html : '';
+    if (!html) return { ok: false, error: 'Nothing to print' };
+
+    let suggested = String(payload.suggestedName || 'document.pdf').replace(/[\\/:*?"<>|]/g, '_');
+    if (!/\.pdf$/i.test(suggested)) suggested += '.pdf';
+
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Export PDF',
+      defaultPath: suggested,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+
+    const tmp = path.join(app.getPath('temp'), `saratext-print-${process.pid}-${Date.now()}.html`);
+    let printWin = null;
+
+    try {
+      fs.writeFileSync(tmp, html, 'utf8');
+      printWin = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          javascript: false,
+        },
+      });
+      await printWin.loadFile(tmp);
+      const pdf = await printWin.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+        margins: { top: 0.6, bottom: 0.6, left: 0.7, right: 0.7 },
+      });
+      fs.writeFileSync(result.filePath, pdf);
+      return { ok: true, path: result.filePath };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    } finally {
+      try { if (printWin && !printWin.isDestroyed()) printWin.destroy(); } catch { /* already gone */ }
+      try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    }
+  });
+
   /** Confirmations driven from the renderer's unsaved-changes guard. */
   ipcMain.handle('dialog:confirm', async (_e, opts = {}) => {
     const { message, detail, buttons = ['Save', "Don't Save", 'Cancel'], defaultId = 0, cancelId = 2 } = opts;

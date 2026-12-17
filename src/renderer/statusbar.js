@@ -20,21 +20,30 @@ const StatusBar = (() => {
     els.zoom.addEventListener('click', () => Commands.run('view.zoomReset'));
   }
 
-  function update({ caret, doc, zoom, wrap, encoding }) {
+  function update({ caret, doc, zoom, wrap, encoding, rich }) {
     if (resting) {
-      els.lnCol.textContent = `Ln ${caret.line}, Col ${caret.col}`;
-
-      if (caret.selected > 0) {
-        els.sel.hidden = false;
-        els.selDiv.hidden = false;
-        const selLines = caret.selected && Editor.getSelection().text.split('\n').length;
-        els.sel.textContent = `Sel ${caret.selected} ch${selLines > 1 ? ` / ${selLines} ln` : ''}`;
-      } else {
+      if (rich) {
+        // Rich mode: a caret line/column pair would be meaningless, so the
+        // left block reports the word count instead.
+        els.lnCol.textContent = `${rich.words.toLocaleString()} word${rich.words === 1 ? '' : 's'}`;
         els.sel.hidden = true;
         els.selDiv.hidden = true;
-      }
+        els.count.textContent = `${rich.chars.toLocaleString()} chars`;
+      } else {
+        els.lnCol.textContent = `Ln ${caret.line}, Col ${caret.col}`;
 
-      els.count.textContent = `${caret.chars.toLocaleString()} chars · ${caret.lines.toLocaleString()} lines`;
+        if (caret.selected > 0) {
+          els.sel.hidden = false;
+          els.selDiv.hidden = false;
+          const selLines = caret.selected && Editor.getSelection().text.split('\n').length;
+          els.sel.textContent = `Sel ${caret.selected} ch${selLines > 1 ? ` / ${selLines} ln` : ''}`;
+        } else {
+          els.sel.hidden = true;
+          els.selDiv.hidden = true;
+        }
+
+        els.count.textContent = `${caret.chars.toLocaleString()} chars · ${caret.lines.toLocaleString()} lines`;
+      }
     }
 
     els.wrap.textContent = `Wrap: ${wrap ? 'on' : 'off'}`;

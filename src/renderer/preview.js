@@ -19,7 +19,13 @@
  */
 
 const Preview = (() => {
-  const MODES = ['edit', 'split', 'preview'];
+  /**
+   * View modes. "edit" is the source textarea, "split"/"preview" show this
+   * pane beside or instead of it, and "rich" swaps the whole editor area
+   * for the Word-like surface (owned by rich.js). The mode is stamped on
+   * `#editorWrap[data-mode]`, so every pane is styled from one attribute.
+   */
+  const MODES = ['edit', 'split', 'preview', 'rich'];
   const DEFAULT_MODE = 'edit';
   const REFRESH_MS = 140;
 
@@ -123,9 +129,11 @@ const Preview = (() => {
 
     const changed = currentMode() !== next;
     if (wrap) wrap.dataset.mode = next;
-    if (pane) pane.hidden = next === 'edit';
+    if (pane) pane.hidden = next === 'edit' || next === 'rich';
 
-    if (next !== 'edit' && changed) render(doc || (typeof Docs !== 'undefined' ? Docs.active() : null));
+    if ((next === 'split' || next === 'preview') && changed) {
+      render(doc || (typeof Docs !== 'undefined' ? Docs.active() : null));
+    }
     return next;
   }
 
