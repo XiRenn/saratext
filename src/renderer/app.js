@@ -329,6 +329,10 @@
       updateTitle();
       updateStatus();
       Search.refresh();
+      // A save may have given the document its first folder (or moved it);
+      // relative images resolve against that folder.
+      Images.invalidate();
+      Preview.schedule(0);
     }
     renderTabs();
     toast(`Saved ${Docs.basename(res.path)}`, 'ok', 1500);
@@ -733,6 +737,7 @@
       title: doc.name,
       fontFamily: Store.get('docFontFamily'),
       fontSize: currentDocFontSize(),
+      images: await Images.collect(markdown, doc.path || null),
     });
     const suggestedName = `${(doc.name || 'Untitled').replace(/\.[^.]+$/, '')}.pdf`;
     const res = await window.sara.printPdf({ html, suggestedName });
@@ -774,6 +779,7 @@
       title: doc.name,
       fontFamily: Store.get('docFontFamily'),
       fontSize: currentDocFontSize(),
+      images: await Images.collect(markdown, doc.path || null),
     });
     const suggestedName = `${(doc.name || 'Untitled').replace(/\.[^.]+$/, '')}.docx`;
     const res = await window.sara.saveDocx({ base64: bytesToBase64(bytes), suggestedName });

@@ -53,13 +53,40 @@ const PRINT_CSS = `
   .rich-task--done .rich-task__box::after { content: "\\2713"; color: #ffffff; font-weight: 700; }
   .rich-task--done .rich-task__body p { color: #6b7280; text-decoration: line-through; }
   .rich-img { display: inline-block; padding: 1px 6px; border: 1px dashed #9aa1b0; border-radius: 4px; color: #6b7280; font-size: 0.9em; }
+  .rich-img__pic { max-width: 100%; height: auto; vertical-align: bottom; }
+  img { max-width: 100%; height: auto; }
   @page { size: A4; }
 `;
 
+/**
+ * @param {string} markdown
+ * @param {object} [opts]
+ * @param {Object<string, {url: string}>} [opts.images] resolved images keyed
+ *   by markdown src; unresolved sources stay labelled placeholders.
+ */
 export function toPrintHTML(markdown, opts = {}) {
   const doc = parseMarkdown(markdown);
+  const images = opts.images || {};
   const container = document.createElement('div');
-  container.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+  // Same schema serializer as before, with the image node overridden so a
+  // resolved source is embedded as a data: URI and anything else keeps the
+  // placeholder label.
+  const base = DOMSerializer.fromSchema(schema);
+  const serializer = new DOMSerializer({
+    ...base.nodes,
+    image(node) {
+      const src = node.attrs.src || '';
+      const alt = node.attrs.alt || '';
+      const info = images[src];
+      if (info && info.url) {
+        const attrs = { src: info.url, alt, class: 'rich-img__pic' };
+        if (node.attrs.title) attrs.title = node.attrs.title;
+        return ['img', attrs];
+      }
+      return ['span', { class: 'rich-img' }, ['span', { class: 'rich-img__label' }, alt || src || 'image']];
+    },
+  }, base.marks);
+  container.appendChild(serializer.serializeFragment(doc.content));
 
   const family = opts.fontFamily
     ? `"${String(opts.fontFamily).replace(/"/g, '')}", Georgia, "Times New Roman", serif`

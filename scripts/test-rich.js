@@ -45,6 +45,8 @@
  *        markdown, never executable markup),
  *   14b. Save as Word (.docx) hands main a base64 OOXML package that unzips
  *        cleanly and carries the current buffer (rich-mode edits included),
+ *   14c. images: print embeds resolved images as data: URIs and .docx embeds
+ *        them as word/media parts (unresolved / SVG keep the placeholder),
  *    15. the status bar reports words in rich mode,
  *    16. find & replace works on the paper page: matches map back to the
  *        document, highlights follow navigation, replace one/all undo in a
@@ -101,6 +103,8 @@ const MD = [
   '---',
   '',
   '![alt text](missing.png)',
+  '',
+  '![pic](pic.png)',
 ].join('\n');
 
 const HOSTILE = [
@@ -134,6 +138,10 @@ const ALIGN_TABLE = [
   '| :--- | :---: | ---: |',
   '| 1 | 2 | 3 |',
 ].join('\n');
+
+/* A real 4x3 PNG (73 bytes), small enough to inline as a data: URI. */
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGMwnnkXjhhwcgB8uBPtJdnCZQAAAABJRU5ErkJggg==';
+const TINY_PNG = 'data:image/png;base64,' + TINY_PNG_B64;
 
 const DOCX_MD = [
   '# Title & <stuff>',
@@ -192,6 +200,7 @@ function readZip(buf) {
   const count = buf.readUInt16LE(eocd + 10);
   let off = buf.readUInt32LE(eocd + 16);
   const entries = {};
+  const raw = {};
   const bad = [];
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(off) !== 0x02014b50) { bad.push('central header'); break; }
@@ -213,9 +222,10 @@ function readZip(buf) {
     if (csize !== usize) bad.push(name + ': size');
     if (zlib.crc32(data) !== crc) bad.push(name + ': crc');
     entries[name] = data.toString('utf8');
+    raw[name] = data;
     off += 46 + nameLen + extraLen + commentLen;
   }
-  return { entries, bad };
+  return { entries, raw, bad };
 }
 
 /* ------------------------------------------------------------------ *
@@ -376,6 +386,26 @@ const line = (label, ok, detail = '') =>
     for (let i = 0; i < docxBytes.length; i += 0x8000) {
       docxBin += String.fromCharCode.apply(null, docxBytes.subarray(i, i + 0x8000));
     }
+    // Images: print embeds resolved sources as data: URIs; docx embeds them
+    // as media parts; unresolved / SVG keep the placeholder label.
+    const imgInfo = { url: ${JSON.stringify(TINY_PNG)}, width: 200, height: 100 };
+    const printImg = S.toPrintHTML(${JSON.stringify(DOCX_MD)}, { title: 'x', images: { 'missing.png': imgInfo } });
+    const printNoImg = S.toPrintHTML(${JSON.stringify(DOCX_MD)}, { title: 'x' });
+    const toB64 = (bytes) => {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(bin);
+    };
+    const docxImgB64 = toB64(S.toDocx(${JSON.stringify(DOCX_MD)}, { title: 't', images: { 'missing.png': imgInfo } }));
+    const docxSvgB64 = toB64(S.toDocx('![svg](logo.svg)', {
+      images: { 'logo.svg': { url: 'data:image/svg+xml;base64,PHN2Zy8+', width: 10, height: 10 } },
+    }));
+    const images = {
+      printEmbedded: /<img[^>]+src="data:image\\/png;base64,/.test(printImg) && /alt="alt text"/.test(printImg),
+      printPlaceholder: !/<img/i.test(printNoImg) && /rich-img__label/.test(printNoImg),
+      docxImgB64,
+      docxSvgB64,
+    };
     // In-document search: a flat projection mapped back to doc positions.
     const sDoc = S.parseMarkdown(${JSON.stringify(MD)});
     const sFind = (q, opts) => S.findDocMatches(sDoc, q, opts || {});
@@ -429,6 +459,7 @@ const line = (label, ok, detail = '') =>
         previewTable: prevThs.join(),
       },
       docxB64: btoa(docxBin),
+      images,
       search,
     };
   })()`);
@@ -511,6 +542,37 @@ const line = (label, ok, detail = '') =>
       ? `${Object.keys(dz).length} parts, valid zip + XML, h1/h2, marks, alignment, table, numbering start=3, tasks, code, link`
       : `zip=${JSON.stringify(docxZip.bad)} xml=${JSON.stringify(xmlErrors)} parts=${Object.keys(dz).join(',')}`);
 
+  /* ---- image embedding: print data: URIs + docx media parts ---- */
+
+  const docxImgZip = readZip(Buffer.from(codec.images.docxImgB64, 'base64'));
+  const imgXml = docxImgZip.entries['word/document.xml'] || '';
+  const imgRels = docxImgZip.entries['word/_rels/document.xml.rels'] || '';
+  const imgCt = docxImgZip.entries['[Content_Types].xml'] || '';
+  const mediaEntry = docxImgZip.raw['word/media/image1.png'];
+  const mediaBytesOk = Boolean(mediaEntry)
+    && mediaEntry.toString('base64') === TINY_PNG_B64
+    && docxImgZip.bad.length === 0;
+  const blip = (imgXml.match(/<a:blip r:embed="(rId\d+)"\/>/) || [])[1] || '';
+  const relOk = Boolean(blip) && imgRels.includes('Id="' + blip
+    + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"');
+  const docxImgOk = mediaBytesOk && relOk
+    && /<w:drawing>/.test(imgXml)
+    && /<wp:extent cx="1905000" cy="952500"\/>/.test(imgXml)   // 200x100 px at 9525 EMU/px
+    && /descr="alt text"/.test(imgXml)
+    && /<Default Extension="png" ContentType="image\/png"\/>/.test(imgCt)
+    && !imgXml.includes('[alt text]');
+
+  const svgZip = readZip(Buffer.from(codec.images.docxSvgB64, 'base64'));
+  const svgXml = svgZip.entries['word/document.xml'] || '';
+  const svgOk = svgZip.bad.length === 0
+    && !Object.keys(svgZip.entries).some((n) => n.startsWith('word/media/'))
+    && /\[svg\]/.test(svgXml);
+
+  line('image-export', codec.images.printEmbedded && codec.images.printPlaceholder && docxImgOk && svgOk,
+    docxImgOk
+      ? `print <img> data URI; docx word/media/image1.png (${mediaEntry.length} bytes) + drawing 200x100px, SVG stays placeholder`
+      : `print=${codec.images.printEmbedded}/${codec.images.printPlaceholder} media=${mediaBytesOk} rel=${relOk} drawing=${/<w:drawing>/.test(imgXml)} svg=${svgOk}`);
+
   /* ================================================================ *
    * 4. Enter rich mode with the real shortcut
    * ================================================================ */
@@ -518,6 +580,9 @@ const line = (label, ok, detail = '') =>
   await ev(`(async () => {
     Commands.run('file.new');
     await new Promise((r) => setTimeout(r, 250));
+    // pic.png resolves through the mock bridge once the document has a path;
+    // missing.png is not in the map, so it stays a placeholder.
+    window.__mockImages = { 'pic.png': ${JSON.stringify(TINY_PNG)} };
     Editor.setText(${JSON.stringify(MD)});
     Editor.element.focus();
     await new Promise((r) => setTimeout(r, 300));
@@ -550,8 +615,8 @@ const line = (label, ok, detail = '') =>
     && entered.info.blockquote === 1 && entered.info.pre === 1
     && entered.info.table === 1 && entered.info.th === 2 && entered.info.td === 2
     && entered.info.hr === 1 && entered.info.a === 1 && entered.info.task === 2
-    && entered.info.taskDone === 1 && entered.info.img === 0 && entered.info.placeholder === 1,
-    `h1=${entered.info.h1} h2=${entered.info.h2} strong=${entered.info.strong} em=${entered.info.em} tasks=${entered.info.task}/${entered.info.taskDone} table=${entered.info.table} img=${entered.info.img}`);
+    && entered.info.taskDone === 1 && entered.info.img === 0 && entered.info.placeholder === 2,
+    `h1=${entered.info.h1} h2=${entered.info.h2} strong=${entered.info.strong} em=${entered.info.em} tasks=${entered.info.task}/${entered.info.taskDone} table=${entered.info.table} img=${entered.info.img} (unsaved doc: both images are placeholders)`);
 
   line('words', /^\d[\d,]* words?$/.test(entered.words.trim()),
     `status bar reports "${entered.words.trim()}"`);
@@ -796,7 +861,7 @@ const line = (label, ok, detail = '') =>
     window.sara.saveFile = async (p) => { window.__saved = p; return { ok: true, path: 'C:/mock/rich.md' }; };
     await Commands.run('file.save');
     window.sara.saveFile = orig;
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 450));
     return true;
   })()`);
 
@@ -814,6 +879,29 @@ const line = (label, ok, detail = '') =>
   })()`);
   line('sync+save', sync.same && sync.hasEdit && sync.savedSame && !sync.dirty,
     `doc.text matches serialized markdown, save wrote the same buffer (${sync.name})`);
+
+  /* The save gave the document a folder (C:/mock/rich.md): the image node
+     views reloaded against it, so pic.png is now a real <img> while
+     missing.png keeps its placeholder. */
+  const richImg = await ev(`(() => {
+    const root = document.querySelector('.richDoc');
+    const img = root ? root.querySelector('img.rich-img__pic') : null;
+    return {
+      imgs: root ? root.querySelectorAll('img.rich-img__pic').length : 0,
+      ready: root ? root.querySelectorAll('.rich-img--ready').length : 0,
+      missing: root ? root.querySelectorAll('.rich-img--missing').length : 0,
+      placeholders: root ? root.querySelectorAll('.rich-img').length : 0,
+      src: img ? img.getAttribute('src').slice(0, 22) : null,
+      alt: img ? img.getAttribute('alt') : null,
+      natural: img ? img.naturalWidth : 0,
+      md: Docs.active().text,
+    };
+  })()`);
+  line('image-rich', richImg.imgs === 1 && richImg.ready === 1 && richImg.missing === 1
+    && richImg.placeholders === 2 && richImg.src === 'data:image/png;base64,'
+    && richImg.alt === 'pic' && richImg.natural === 4
+    && richImg.md.includes('![pic](pic.png)') && richImg.md.includes('![alt text](missing.png)'),
+    `pic.png -> <img> (${richImg.natural}px wide), missing.png stays a placeholder, markdown unchanged`);
 
   /* ================================================================ *
    * 14. Print / Export PDF payload
@@ -837,13 +925,16 @@ const line = (label, ok, detail = '') =>
       noRawMarkdown: !p.html.includes('## Lists'),
       noScript: !/<script/i.test(p.html),
       paper: /background:\\s*#ffffff/i.test(p.html),
+      hasImg: /<img[^>]+src="data:image\\/png;base64,[^"]+"[^>]*alt="pic"/.test(p.html),
+      hasPlaceholder: /rich-img__label/.test(p.html),
       name: p.suggestedName,
     };
   })()`);
 
   line('print', Boolean(printed) && printed.hasH1 && printed.hasTable && printed.hasStrong
-    && printed.noRawMarkdown && printed.noScript && printed.paper && /\.pdf$/.test(printed.name || ''),
-    printed ? `${printed.len} bytes, h1/table/strong rendered, suggested "${printed.name}"` : 'no print payload');
+    && printed.noRawMarkdown && printed.noScript && printed.paper
+    && printed.hasImg && printed.hasPlaceholder && /\.pdf$/.test(printed.name || ''),
+    printed ? `${printed.len} bytes, h1/table/strong rendered, image embedded as data URI, suggested "${printed.name}"` : 'no print payload');
 
   /* ================================================================ *
    * 14b. Save as Word (.docx) payload
@@ -865,15 +956,22 @@ const line = (label, ok, detail = '') =>
   if (uiDocx) {
     const zip = readZip(Buffer.from(uiDocx.base64, 'base64'));
     const xml = zip.entries['word/document.xml'] || '';
+    const media = zip.raw['word/media/image1.png'];
+    const mediaOk = Boolean(media) && media.length === 73
+      && media[0] === 0x89 && media[1] === 0x50 && media[2] === 0x4e && media[3] === 0x47;
     uiDocxOk = zip.bad.length === 0
       && /\.docx$/.test(uiDocx.name || '')
       && /<w:t xml:space="preserve">SaraText<\/w:t>/.test(xml)
       && /Intro \(edited\)/.test(xml)
       && !xml.includes('## Lists')
-      && /<w:tbl>/.test(xml);
+      && /<w:tbl>/.test(xml)
+      && mediaOk
+      && /<w:drawing>/.test(xml)
+      && /descr="pic"/.test(xml)
+      && !xml.includes('[pic]');
     uiDocxDetail = uiDocxOk
-      ? `suggested "${uiDocx.name}", ${xml.length} chars of document.xml, zip ok`
-      : `suggested "${uiDocx.name}", bad=${JSON.stringify(zip.bad)}, hasHeading=${/<w:t xml:space="preserve">SaraText<\/w:t>/.test(xml)}`;
+      ? `suggested "${uiDocx.name}", ${xml.length} chars of document.xml, zip ok, media/image1.png (${media.length} bytes)`
+      : `suggested "${uiDocx.name}", bad=${JSON.stringify(zip.bad)}, media=${mediaOk}, drawing=${/<w:drawing>/.test(xml)}`;
   }
   line('docx-save', uiDocxOk, uiDocxDetail);
 
@@ -1016,6 +1114,37 @@ const line = (label, ok, detail = '') =>
     && !switchBack.findbar && switchBack.srcMarksAfter === 0
     && switchBack.text.includes('Intro (edited)') && switchBack.text.includes('**bold**'),
     `bar stayed open across rich->source (${switchBack.srcCount}, ${switchBack.srcMarks} mark), closing cleared highlights`);
+
+  /* ================================================================ *
+   * 16b. Preview resolves the same images
+   * ================================================================ */
+
+  await ev(`(async () => {
+    Commands.run('view.togglePreview');
+    await new Promise((r) => setTimeout(r, 450));
+    return true;
+  })()`);
+  const prevImg = await ev(`(() => {
+    const body = document.getElementById('previewBody');
+    const img = body.querySelector('.md-img--ready img');
+    return {
+      mode: window.__mode().mode,
+      imgs: body.querySelectorAll('.md-img--ready img').length,
+      placeholders: body.querySelectorAll('.md-img:not(.md-img--ready)').length,
+      mdImg: body.querySelectorAll('.md-img').length,
+      src: img ? img.getAttribute('src').slice(0, 22) : null,
+      alt: img ? img.getAttribute('alt') : null,
+    };
+  })()`);
+  await ev(`(async () => {
+    Commands.run('view.togglePreview');   // back to edit
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  })()`);
+  line('image-preview', prevImg.mode === 'split' && prevImg.imgs === 1
+    && prevImg.src === 'data:image/png;base64,' && prevImg.alt === 'pic'
+    && prevImg.mdImg === 2 && prevImg.placeholders === 1,
+    `preview: 1 resolved <img>, 1 placeholder (missing.png), mode=${prevImg.mode}`);
 
   /* ================================================================ *
    * 5. Back in source: VS Code features still work

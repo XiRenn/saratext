@@ -80,6 +80,17 @@ const BRIDGE = `
       return { ok: true, file: { path: key, text, encoding: 'utf8', bom: false, size: text.length } };
     },
     saveFile: async (payload) => ({ ok: true, path: payload.filePath || 'C:/mock/Untitled.txt' }),
+    // Images a test seeds in window.__mockImages[src] resolve to data: URIs;
+    // anything else is reported missing, like a real file that is not there.
+    readImage: async (payload) => {
+      const map = window.__mockImages || {};
+      const src = payload && payload.src ? String(payload.src) : '';
+      const docPath = payload && payload.docPath ? String(payload.docPath) : '';
+      if (!docPath || !src) return { ok: false, error: 'no-doc' };
+      const hit = Object.prototype.hasOwnProperty.call(map, src) ? map[src] : null;
+      if (!hit) return { ok: false, error: 'not-found' };
+      return { ok: true, dataUri: String(hit) };
+    },
     // Records the printable HTML so the rich-mode suite can assert on it.
     printPdf: async (payload) => { window.__printed = payload; return { ok: true, path: 'C:/mock/out.pdf' }; },
     // Records the base64 .docx package so the rich-mode suite can unzip it.

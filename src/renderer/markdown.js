@@ -130,7 +130,12 @@ const Markdown = (() => {
 
   function imageNode(alt, src) {
     const span = el('span', 'md-img');
-    span.title = 'Images are not resolved in the preview';
+    span.title = src ? `Image: ${src}` : 'Image';
+    // The preview enhancer (images.js) upgrades this placeholder to a real
+    // <img> once the source resolves; until then (or when it cannot be
+    // resolved) the label is what the reader sees.
+    span.dataset.src = src || '';
+    span.dataset.alt = alt || '';
     span.appendChild(el('span', 'md-img__alt', alt || 'image'));
     if (src) span.appendChild(el('span', 'md-img__src', src));
     return span;

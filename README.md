@@ -58,7 +58,10 @@ to PDF (always light paper, independent of the app theme), and `Ctrl+Shift+W`
 saves it as a real Word `.docx` file: headings become Word Heading styles (the
 navigation pane works), lists and task lists become Word lists, tables keep
 their column alignment, links stay clickable, paragraph alignment carries over,
-and the Document font becomes the package's default font.
+and the Document font becomes the package's default font. Local images referenced
+relative to the document's folder (`![alt](images/pic.png)`) render as real
+pictures in the editor, the preview, the PDF and the `.docx`; unresolved or
+remote images stay labelled placeholders.
 
 **Markdown preview** — `Ctrl+Shift+M` splits the pane and renders the document
 side by side; `Ctrl+Shift+E` gives the preview the whole window. Headings (ATX
@@ -67,8 +70,9 @@ Copy button, GFM tables with column alignment, horizontal rules, and inline
 emphasis, code spans, links and strikethrough all render. The view is per tab, so
 each document comes back to the view it was left in. Web links open in your
 browser; a link to another document in the same folder opens it as a new tab.
-Images are not resolved yet and render as labelled placeholders — see
-[Markdown preview](#markdown-preview) below.
+Images referenced relative to the document's folder render once the file has been
+saved; remote URLs are never fetched, and anything that cannot be resolved stays
+a labelled placeholder — see [Markdown preview](#markdown-preview) below.
 
 **Find & Replace** — Match case, whole word and regex modes, live match count,
 amber highlighting of every match with the active one emphasized, Replace and
@@ -179,7 +183,7 @@ modes, and if it is open while you switch views it re-scans the new one.
 ## Architecture
 
 ```
-main.js                  Window lifecycle, filesystem access, dialogs,
+main.js                  Window lifecycle, filesystem access, dialogs, image reading,
                          print-to-PDF, .docx writing, global hotkey, autosave storage, close guard
 preload.js               contextBridge — the renderer's only privileged surface
 rich-src/                Rich-text engine source (bundled, not loaded directly)
@@ -211,6 +215,7 @@ src/
     fontdialog.js        Editor / Document font picker (family, size, ligatures)
     statusbar.js         Status bar
     markdown.js          Markdown -> DOM renderer (never builds HTML strings)
+    images.js            Image resolution cache: local src -> data URI, preview enhancer
     preview.js           Preview pane: modes, re-render, link routing
     rich.js              Rich view controller: mount, ribbon, paper font, clipboard
     app.js               Controller: registers commands, wires the UI
@@ -220,12 +225,13 @@ scripts/
   preview-server.js      Dev-only: serves the renderer for browser testing
   lib/cdp.js             Shared headless-Chromium/CDP client for the UI tests
   check-open-with.js     Shell "Open with" argv checks (npm run test:shell)
+  check-image-source.js  Markdown image path rules in main.js (npm run test:images)
   check-preview-bridge.js Verifies the injected mock bridge parses (npm run test:bridge)
   test-menu.js           Menu bar regression suite (npm run test:menu)
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
   test-preview.js        Markdown preview suite (npm run test:preview)
-  test-rich.js           Rich mode suite: codec round-trip, alignment, editing, find/replace, PDF + .docx export (npm run test:rich)
+  test-rich.js           Rich mode suite: codec round-trip, alignment, images, editing, find/replace, PDF + .docx export (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -293,7 +299,10 @@ The renderer hands the bytes to main as base64; main only shows the save dialog
 and writes the file, like PDF export. Mapping notes: paragraph/heading
 alignment becomes `<w:jc>` (`justify` → `both`), GFM table column alignment
 becomes cell alignment, task items get a `☐`/`☑` glyph with checked text struck
-through, images export as their placeholder label, and only `safeHref`-approved
+through, resolved images become real inline pictures (`word/media/*` parts with
+relationships and DrawingML, sized from the image's natural dimensions and
+capped to the page width; unresolved images and SVG export as their placeholder
+label), and only `safeHref`-approved
 links become hyperlink relationships — a `javascript:` link exports as plain
 text. The export never changes the open document: the markdown buffer stays the
 source of truth, so a `.docx` is a snapshot, not a new tab.
@@ -309,6 +318,24 @@ inline decorations owned by a plugin, never document edits, so opening the bar
 never dirties the buffer; the plugin also re-scans on document changes so
 highlights stay glued to the text. Replace All applies every replacement in one
 transaction, which makes it a single undo step in the rich history.
+
+**Images are resolved by main, inside the document's folder.** The renderer
+cannot read files and the page CSP only allows `img-src 'self' data:`, so a
+markdown image source is turned into something displayable in one place: `src`
+is resolved against the document's own folder, and `file:read-image` returns
+the file as a `data:` URI. Main enforces the rules — local paths only (no
+`http(s)`, `data:`, `file:` or UNC), the resolved path must stay inside the
+document's folder (same containment rule as relative links), image extensions
+only (png/jpg/jpeg/gif/webp/bmp/svg) and a 12 MB cap. The renderer's
+`images.js` caches results per (folder, src), decodes each one to learn its
+natural size, and shares them across the rich editor's image node views, the
+preview enhancer, PDF export (embedded as data URIs in the print HTML) and
+`.docx` export (embedded as media parts). Saving calls `Images.invalidate()`:
+a first save gives an unsaved document a folder, and a re-save may pick up a
+changed file. Remote URLs are never fetched and `data:` sources are used
+directly; anything unresolved keeps the labelled placeholder. SVG renders in
+the editor, preview and print, but exports to `.docx` as its placeholder
+label (Word would need a raster fallback).
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a
@@ -363,12 +390,15 @@ already there. Re-renders ride the same 120 ms debounce the tab title uses, and
 carry the scroll offset across, so typing does not throw the reader back to the
 top.
 
-**Images are not resolved yet.** An `<img src>` cannot work as written: the page
-is loaded from `src/index.html`, so a document-relative path resolves against the
-wrong folder, and the CSP only permits `img-src 'self' data:`. Doing it properly
-needs a custom protocol handler in the main process with a path containment
-check. Until then an image renders as a labelled placeholder showing its alt text
-and source path, and remote images stay blocked.
+**Images are resolved against the document's folder.** An `<img src>` cannot work
+as written: the page is loaded from `src/index.html`, so a document-relative path
+resolves against the wrong folder, and the CSP only permits `img-src 'self'
+data:`. `markdown.js` therefore always emits a labelled placeholder, and the
+preview asks `images.js` to upgrade it in place once main has read the file and
+returned a `data:` URI (see the image design note above). The placeholder shows
+the alt text and source path whenever the image cannot be resolved — an unsaved
+document, a missing file, a path outside the folder, or a remote URL, which is
+never fetched.
 
 ---
 
@@ -471,14 +501,15 @@ This is a development aid only — it is not part of the shipped app.
 ### Running the tests
 
 ```bash
-npm test                   # all six browser suites, plus the bridge check
+npm test                   # all browser suites, plus the unit and bridge checks
 npm run test:shell         # shell "Open with" argv parsing (pure unit checks)
+npm run test:images        # markdown image path rules: containment, types, schemes (pure unit checks)
 npm run test:bridge        # the mock bridge the preview server injects parses
 npm run test:menu          # menu bar: every dropdown, every item, layering, keyboard
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
 npm run test:preview       # markdown rendering, layout modes, link routing
-npm run test:rich          # rich mode: round-trip codec, alignment, editing, find/replace, save, PDF + .docx payloads
+npm run test:rich          # rich mode: round-trip codec, alignment, images, editing, find/replace, save, PDF + .docx payloads
 ```
 
 The suites are self-contained: the browser ones start their own copy of

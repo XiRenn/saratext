@@ -19,10 +19,12 @@
  *   - inline marks -> bold/italic/strike/code runs, links -> real hyperlink
  *     relationships (only for `safeHref`-approved targets, so a
  *     `javascript:` link exports as plain text),
- *   - images -> their placeholder label, like the editor and the print page.
+ *   - images -> real inline pictures (word/media/*, relationships, drawing
+ *     XML) when the caller resolved them to data: URIs; otherwise their
+ *     placeholder label, like the editor and the print page.
  *
  * The document font (family + size, from the Font dialog's Document scope)
- * becomes the package's default run properties. There are no media parts.
+ * becomes the package's default run properties.
  */
 
 import { safeHref, normAlign } from './schema.js';
@@ -39,6 +41,17 @@ const PAGE_W = 11906;
 const PAGE_H = 16838;
 const PAGE_MARGIN = 1440;
 const CONTENT_W = PAGE_W - PAGE_MARGIN * 2;
+
+/* Images: pixels -> EMU (1 px = 9525 EMU, 1 twip = 635 EMU). */
+const EMU_PER_PX = 9525;
+const MAX_IMAGE_EMU = CONTENT_W * 635;
+const MEDIA_TYPES = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+};
 
 const DEFAULT_FONT = 'Georgia';
 const DEFAULT_SIZE_PX = 16;
@@ -88,16 +101,19 @@ function fontSpec(opts) {
   return { family: raw || DEFAULT_FONT, half };
 }
 
-function contentTypesXML() {
+function contentTypesXML(media = []) {
   const overrides = [
     ['/word/document.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'],
     ['/word/styles.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml'],
     ['/word/numbering.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'],
     ['/docProps/core.xml', 'application/vnd.openxmlformats-package.core-properties+xml'],
   ];
+  const defaults = new Map();
+  for (const m of media) defaults.set(m.ext, m.mime);
   return `${XML_HEAD}<Types xmlns="${NS_CT}">`
     + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
     + '<Default Extension="xml" ContentType="application/xml"/>'
+    + [...defaults].map(([ext, type]) => `<Default Extension="${ext}" ContentType="${type}"/>`).join('')
     + overrides.map(([part, type]) => `<Override PartName="${part}" ContentType="${type}"/>`).join('')
     + '</Types>';
 }
@@ -210,13 +226,16 @@ function numberingXML(nums) {
   return `${XML_HEAD}<w:numbering xmlns:w="${NS_W}">${abstracts}${numsXml}</w:numbering>`;
 }
 
-function documentRelsXML(hyperlinks) {
+function documentRelsXML(hyperlinks, media = []) {
   const rels = [
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
     '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>',
     ...hyperlinks.map((h) => '<Relationship Id="' + h.id + '"'
       + ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"'
       + ` Target="${escAttr(h.href)}" TargetMode="External"/>`),
+    ...media.map((m) => '<Relationship Id="' + m.relId + '"'
+      + ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+      + ` Target="media/${escAttr(m.name)}"/>`),
   ];
   return `${XML_HEAD}<Relationships xmlns="${NS_PKG_REL}">${rels.join('')}</Relationships>`;
 }
@@ -267,17 +286,98 @@ function pPrXML(o) {
 
 function createConverter(markdown, opts) {
   const font = fontSpec(opts);
+  const images = (opts && opts.images) || {};
   const hyperlinks = [];
+  const media = [];
+  const mediaBySrc = new Map();
   // numId 1 is the shared bullet list; ordered lists each get their own so
   // their `start` attribute survives.
   const nums = [{ id: 1, abstractId: 0, ilvl: 0, start: 1 }];
   let nextNumId = 2;
   let nextRelId = 3;
+  let nextMediaId = 1;
 
   function addHyperlink(href, title) {
     const id = 'rId' + nextRelId++;
     hyperlinks.push({ id, href, title: title || '' });
     return id;
+  }
+
+  /** Decode a data: URI (base64) into bytes; null for anything else. */
+  function parseDataUri(url) {
+    const raw = String(url || '');
+    const comma = raw.indexOf(',');
+    if (comma < 0 || !/^data:/i.test(raw)) return null;
+    const head = raw.slice(5, comma).split(';');
+    const mime = (head[0] || '').trim().toLowerCase();
+    if (head.indexOf('base64') < 0) return null;
+    try {
+      const bin = atob(raw.slice(comma + 1).replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return { mime, bytes };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /**
+   * Register an image node as a media part. Returns the entry, or null when
+   * the source was not resolved / is not an embeddable raster format (an
+   * unresolved or SVG image keeps its placeholder label).
+   */
+  function addImage(node) {
+    const src = node.attrs.src || '';
+    if (!src) return null;
+    if (mediaBySrc.has(src)) return mediaBySrc.get(src);
+    const info = images[src];
+    if (!info || !info.url) return null;
+    const parsed = parseDataUri(info.url);
+    if (!parsed) return null;
+    const ext = MEDIA_TYPES[parsed.mime];
+    if (!ext) return null;
+    const entry = {
+      id: nextMediaId++,
+      relId: 'rId' + nextRelId++,
+      name: `image${media.length + 1}.${ext}`,
+      ext,
+      mime: parsed.mime,
+      bytes: parsed.bytes,
+      width: Number(info.width) || 0,
+      height: Number(info.height) || 0,
+    };
+    media.push(entry);
+    mediaBySrc.set(src, entry);
+    return entry;
+  }
+
+  /** Inline drawing (DrawingML) run for a registered media entry. */
+  function drawingXML(entry, node) {
+    let cx;
+    let cy;
+    if (entry.width > 0 && entry.height > 0) {
+      cx = Math.max(1, Math.round(entry.width * EMU_PER_PX));
+      cy = Math.max(1, Math.round(entry.height * EMU_PER_PX));
+      if (cx > MAX_IMAGE_EMU) {
+        cy = Math.max(1, Math.round((cy * MAX_IMAGE_EMU) / cx));
+        cx = MAX_IMAGE_EMU;
+      }
+    } else {
+      cx = Math.min(96 * EMU_PER_PX, MAX_IMAGE_EMU);
+      cy = Math.round(cx * 0.75);
+    }
+    const descr = escAttr(node.attrs.alt || '');
+    return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+      + `<wp:extent cx="${cx}" cy="${cy}"/>`
+      + `<wp:docPr id="${entry.id}" name="Picture ${entry.id}" descr="${descr}"/>`
+      + '<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+      + '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + `<pic:nvPicPr><pic:cNvPr id="${entry.id}" name="${escAttr(entry.name)}" descr="${descr}"/><pic:cNvPicPr/></pic:nvPicPr>`
+      + `<pic:blipFill><a:blip r:embed="${entry.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+      + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`
+      + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
   }
 
   function newNum(abstractId, ilvl, start) {
@@ -314,6 +414,8 @@ function createConverter(markdown, opts) {
         return;
       }
       if (child.type.name === 'image') {
+        const entry = addImage(child);
+        if (entry) { out += drawingXML(entry, child); return; }
         const label = child.attrs.alt || child.attrs.src || 'image';
         out += makeRun(`[${label}]`, {}, { italic: true, color: '6B7280' });
         return;
@@ -567,7 +669,8 @@ function createConverter(markdown, opts) {
   function build() {
     const doc = parseMarkdown(markdown);
     const body = renderBlocks(doc, { quote: 0, listDepth: 0, indent: 0 });
-    const documentXml = `${XML_HEAD}<w:document xmlns:w="${NS_W}" xmlns:r="${NS_R}"><w:body>`
+    const documentXml = `${XML_HEAD}<w:document xmlns:w="${NS_W}" xmlns:r="${NS_R}"`
+      + ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'
       + body
       + '<w:sectPr>'
       + `<w:pgSz w:w="${PAGE_W}" w:h="${PAGE_H}"/>`
@@ -576,13 +679,14 @@ function createConverter(markdown, opts) {
       + '</w:sectPr></w:body></w:document>';
 
     return makeZip([
-      { name: '[Content_Types].xml', data: contentTypesXML() },
+      { name: '[Content_Types].xml', data: contentTypesXML(media) },
       { name: '_rels/.rels', data: rootRelsXML() },
       { name: 'docProps/core.xml', data: coreXML(opts) },
       { name: 'word/document.xml', data: documentXml },
       { name: 'word/styles.xml', data: stylesXML(font) },
       { name: 'word/numbering.xml', data: numberingXML(nums) },
-      { name: 'word/_rels/document.xml.rels', data: documentRelsXML(hyperlinks) },
+      { name: 'word/_rels/document.xml.rels', data: documentRelsXML(hyperlinks, media) },
+      ...media.map((m) => ({ name: 'word/media/' + m.name, data: m.bytes })),
     ]);
   }
 
@@ -593,7 +697,12 @@ function createConverter(markdown, opts) {
  * Convert markdown into a .docx package.
  *
  * @param {string} markdown
- * @param {{title?: string, fontFamily?: string, fontSize?: number}} [opts]
+ * @param {object} [opts]
+ * @param {string} [opts.title]
+ * @param {string} [opts.fontFamily]
+ * @param {number} [opts.fontSize]
+ * @param {Object<string, {url: string, width?: number, height?: number}>} [opts.images]
+ *   resolved images keyed by markdown src; unresolved ones stay placeholders.
  * @returns {Uint8Array}
  */
 export function toDocx(markdown, opts = {}) {

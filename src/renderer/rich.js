@@ -166,6 +166,13 @@ const Rich = (() => {
     controller = window.SaraRich.createEditor({
       mount: mountPoint,
       markdown: doc ? doc.text : '',
+      // `doc` is captured by reference: after a save its `.path` changes,
+      // and Images.invalidate() makes every image node view reload against
+      // the new folder.
+      images: {
+        load: (src) => Images.load(src, doc ? doc.path : null),
+        subscribe: (fn) => Images.subscribe(fn),
+      },
       onChange: () => onChange(),
       onState: (info) => applyState(info),
       onLink: (href) => onLink(href),

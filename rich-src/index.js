@@ -120,14 +120,94 @@ function getStateInfo(state) {
  * ------------------------------------------------------------------ */
 
 /**
+ * Node view for an inline image.
+ *
+ * Starts as the same labelled placeholder the schema's toDOM produces, then
+ * swaps in a real <img> once the host's resolver (`images.load`) returns a
+ * data: URI. A failed load keeps the placeholder with a `--missing` marker.
+ * The resolver is optional: without one every image stays a placeholder,
+ * which is what the print serializer and the .docx writer fall back to.
+ */
+function makeImageView(node, images) {
+  const dom = document.createElement('span');
+  dom.className = 'rich-img';
+  dom.title = node.attrs.src || '';
+
+  let dead = false;
+  let seq = 0;
+
+  function paintPlaceholder() {
+    const label = document.createElement('span');
+    label.className = 'rich-img__label';
+    label.textContent = node.attrs.alt || node.attrs.src || 'image';
+    dom.classList.remove('rich-img--ready');
+    dom.replaceChildren(label);
+  }
+
+  function paintImage(info) {
+    const img = document.createElement('img');
+    img.className = 'rich-img__pic';
+    img.src = info.url;
+    img.alt = node.attrs.alt || '';
+    img.draggable = false;
+    if (node.attrs.title) img.title = node.attrs.title;
+    dom.classList.remove('rich-img--missing');
+    dom.classList.add('rich-img--ready');
+    dom.replaceChildren(img);
+  }
+
+  function load() {
+    const src = node.attrs.src;
+    const token = ++seq;
+    if (!src || !images || typeof images.load !== 'function') {
+      dom.classList.add('rich-img--missing');
+      return;
+    }
+    Promise.resolve()
+      .then(() => images.load(src))
+      .then((info) => {
+        if (dead || token !== seq) return;
+        if (info && info.url) paintImage(info);
+        else { paintPlaceholder(); dom.classList.add('rich-img--missing'); }
+      })
+      .catch(() => {
+        if (dead || token !== seq) return;
+        paintPlaceholder();
+        dom.classList.add('rich-img--missing');
+      });
+  }
+
+  paintPlaceholder();
+  load();
+
+  let off = null;
+  if (images && typeof images.subscribe === 'function') {
+    off = images.subscribe(() => { if (!dead) load(); });
+  }
+
+  return {
+    dom,
+    update(next) {
+      return next.sameMarkup(node);
+    },
+    ignoreMutation() { return true; },
+    destroy() {
+      dead = true;
+      if (typeof off === 'function') off();
+    },
+  };
+}
+
+/**
  * @param {object}   opts
  * @param {Element}  opts.mount    element that ProseMirror replaces with its editable
  * @param {string}   opts.markdown initial document
  * @param {Function} [opts.onChange] doc changed
  * @param {Function} [opts.onState]  selection or document changed
  * @param {Function} [opts.onLink]   Ctrl+click on a link
+ * @param {{load: Function, subscribe?: Function}} [opts.images] image resolver
  */
-export function createEditor({ mount, markdown = '', onChange, onState, onLink } = {}) {
+export function createEditor({ mount, markdown = '', onChange, onState, onLink, images } = {}) {
   const doc = parseMarkdown(markdown);
   let view = null;
 
@@ -151,6 +231,9 @@ export function createEditor({ mount, markdown = '', onChange, onState, onLink }
   view = new EditorView(mount, {
     state,
     dispatchTransaction,
+    nodeViews: {
+      image: (node) => makeImageView(node, images),
+    },
     attributes: { class: 'richDoc', spellcheck: 'false' },
     handleClickOn(v, pos, node, _nodePos, event) {
       if (!(event.ctrlKey || event.metaKey)) return false;

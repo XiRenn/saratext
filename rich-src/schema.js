@@ -195,9 +195,10 @@ export const schema = new Schema({
     },
 
     /**
-     * Images stay placeholders in rich mode too: the page CSP only allows
-     * `img-src 'self' data:`, so a document-relative image cannot load yet.
-     * The node round-trips its source untouched.
+     * Images are atoms that round-trip their source untouched. The schema's
+     * toDOM (used by print fallback paths) renders the placeholder label;
+     * the editor's node view and the print/.docx exporters swap in the real
+     * picture once the host resolves the source to a data: URI.
      */
     image: {
       inline: true,

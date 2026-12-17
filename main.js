@@ -460,6 +460,62 @@ async function readTextFile(filePath) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Images referenced from markdown
+ *
+ * A document may reference local images relative to its own folder, e.g.
+ * `![diagram](images/flow.png)`. The renderer cannot read files, and the
+ * page CSP only allows `img-src 'self' data:`, so main resolves the path
+ * and returns a data: URI. Only local image files inside the document's
+ * own folder are served: remote URLs are not fetched, `data:` URIs are
+ * handled by the renderer itself, and traversal out of the folder is
+ * refused, matching the rule for relative links.
+ * ------------------------------------------------------------------ */
+
+const IMAGE_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+};
+
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+
+/**
+ * Resolve a markdown image src against the document's folder.
+ * @returns {{ok: true, target: string, mime: string} | {ok: false, error: string}}
+ */
+function resolveImageTarget(docPath, rawSrc) {
+  if (typeof docPath !== 'string' || !docPath.trim()) return { ok: false, error: 'no-doc' };
+  let src = typeof rawSrc === 'string' ? rawSrc.trim() : '';
+  if (!src) return { ok: false, error: 'no-src' };
+  // Any scheme (http:, https:, data:, file:, javascript: ...) or a UNC /
+  // protocol-relative prefix is not a local document-relative path. A
+  // Windows drive path (`C:\...`) looks like a one-letter scheme, so it is
+  // recognised first; whether it is inside the folder is checked below.
+  const isDrivePath = /^[a-z]:[\\/]/i.test(src);
+  if (!isDrivePath && (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//') || src.startsWith('\\\\'))) {
+    return { ok: false, error: 'unsupported-src' };
+  }
+  if (src.includes('\0')) return { ok: false, error: 'unsupported-src' };
+  try { src = decodeURIComponent(src); } catch { /* keep the raw form */ }
+  if (src.includes('\0')) return { ok: false, error: 'unsupported-src' };
+
+  const baseDir = path.resolve(path.dirname(docPath));
+  const target = path.resolve(baseDir, src);
+  const rel = path.relative(baseDir, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, error: 'outside-doc-folder' };
+  }
+  const ext = path.extname(target).toLowerCase();
+  const mime = IMAGE_TYPES[ext];
+  if (!mime) return { ok: false, error: 'unsupported-type' };
+  return { ok: true, target, mime };
+}
+
+/* ------------------------------------------------------------------ *
  * IPC
  * ------------------------------------------------------------------ */
 
@@ -508,6 +564,29 @@ function registerIPC() {
       return { ok: true, file: { ...data, path: filePath } };
     } catch (err) {
       return { ok: false, error: err.message, path: filePath };
+    }
+  });
+
+  /**
+   * Read a local image referenced by a markdown document and return it as a
+   * data: URI. See `resolveImageTarget` for the path rules.
+   */
+  ipcMain.handle('file:read-image', async (_e, payload = {}) => {
+    const target = resolveImageTarget(payload.docPath, payload.src);
+    if (!target.ok) return target;
+    try {
+      const stat = await fsp.stat(target.target);
+      if (!stat.isFile()) return { ok: false, error: 'not-a-file' };
+      if (stat.size > MAX_IMAGE_BYTES) return { ok: false, error: 'too-large' };
+      const buf = await fsp.readFile(target.target);
+      return {
+        ok: true,
+        mime: target.mime,
+        size: buf.length,
+        dataUri: `data:${target.mime};base64,${buf.toString('base64')}`,
+      };
+    } catch (err) {
+      return { ok: false, error: err.code === 'ENOENT' ? 'not-found' : err.message };
     }
   });
 

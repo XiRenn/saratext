@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('sara', {
   /* ---- files ---------------------------------------------------- */
   openFiles: (opts = {}) => ipcRenderer.invoke('dialog:open', opts),
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
+  /** Resolve a document-relative image to a data: URI (local files only). */
+  readImage: (payload) => ipcRenderer.invoke('file:read-image', payload),
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
   printPdf: (payload) => ipcRenderer.invoke('file:print-pdf', payload),
   saveDocx: (payload) => ipcRenderer.invoke('file:save-docx', payload),

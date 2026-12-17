@@ -705,7 +705,7 @@ h6.md-h { color: var(--fg-muted); }
 }
 .md-table th { background: var(--bg-chrome-2); font-weight: 600; }
 
-/* Images are placeholders until document-relative paths can be resolved. */
+/* Unresolved images stay labelled placeholders; resolved ones become <img>. */
 .md-img {
   display: inline-flex;
   align-items: baseline;
@@ -715,8 +715,22 @@ h6.md-h { color: var(--fg-muted); }
   border-radius: 4px;
   color: var(--fg-subtle);
   font-size: 0.9em;
+  max-width: 100%;
 }
 .md-img__src { font-family: var(--font-mono); font-size: 0.85em; opacity: 0.75; }
+.md-img--ready {
+  display: inline-block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  vertical-align: bottom;
+}
+.md-img__pic {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  vertical-align: bottom;
+}
 
 .md-notice {
   margin: 0;
@@ -942,7 +956,8 @@ h6.md-h { color: var(--fg-muted); }
 }
 .rich-task--done .rich-task__body p { color: var(--paper-muted); text-decoration: line-through; }
 
-/* Image placeholder (same constraint as the preview pane) */
+/* Images: a labelled placeholder until the source resolves (or forever when
+   it cannot), then the real picture sized to the paper width. */
 .rich-img {
   display: inline-flex;
   align-items: baseline;
@@ -952,6 +967,21 @@ h6.md-h { color: var(--fg-muted); }
   border-radius: 4px;
   color: var(--paper-muted);
   font-size: 0.9em;
+  max-width: 100%;
+}
+.rich-img--ready {
+  display: inline-block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  vertical-align: bottom;
+}
+.rich-img__pic {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 2px;
+  vertical-align: bottom;
 }
 
 /* Find matches on the paper page (decorations from the search plugin) */

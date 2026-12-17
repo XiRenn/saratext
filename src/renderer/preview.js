@@ -96,6 +96,9 @@ const Preview = (() => {
 
     const previous = body.scrollTop;
     body.replaceChildren(Markdown.render(textFor(doc)));
+    // Placeholders become real images when the document has a folder to
+    // resolve them against; the swap happens in place as each one loads.
+    if (typeof Images !== 'undefined') Images.enhance(body, doc.path || null);
     const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight);
     body.scrollTop = Math.min(previous, maxScroll);
   }
