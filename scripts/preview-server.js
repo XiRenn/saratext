@@ -64,7 +64,7 @@ const BRIDGE = `
   window.__external = [];
 
   window.sara = {
-    openFiles: async () => ({ ok: false, canceled: true }),
+    openFiles: async () => window.__mockOpenFiles || { ok: false, canceled: true },
     /**
      * Look the path up exactly first, then with separators normalised: the
      * renderer resolves markdown-relative links to backslash paths, while a
@@ -79,7 +79,11 @@ const BRIDGE = `
       const text = files.get(hit);
       return { ok: true, file: { path: key, text, encoding: 'utf8', bom: false, size: text.length } };
     },
-    saveFile: async (payload) => ({ ok: true, path: payload.filePath || 'C:/mock/Untitled.txt' }),
+    saveFile: async (payload) => {
+      window.__saveCalls = window.__saveCalls || [];
+      window.__saveCalls.push(payload);
+      return { ok: true, path: payload.filePath || 'C:/mock/Untitled.txt' };
+    },
     // Images a test seeds in window.__mockImages[src] resolve to data: URIs;
     // anything else is reported missing, like a real file that is not there.
     readImage: async (payload) => {

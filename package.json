@@ -81,6 +81,13 @@
           "description": "Text Document",
           "icon": "assets/icon.png",
           "role": "Editor"
+        },
+        {
+          "ext": "docx",
+          "name": "Word Document",
+          "description": "Word Document",
+          "icon": "assets/icon.png",
+          "role": "Editor"
         }
       ]
     },

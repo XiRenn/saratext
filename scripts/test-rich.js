@@ -1484,6 +1484,111 @@ const line = (label, ok, detail = '') =>
       : `cmd=${JSON.stringify(importCommand)} result=${JSON.stringify(importResult)}`);
 
   /* ================================================================ *
+   * 18c. .docx opened from the shell (Explorer) lands in Word mode
+   * ================================================================ */
+  const shellDocx = await ev(`(async () => {
+    window.__docxReads = 0;
+    window.__saveCalls = [];
+    window.__mockDocx = ${JSON.stringify({
+      ok: true,
+      path: 'C:/shell/letter.docx',
+      xml: { document: IMPORT_XML, styles: '', numbering: '', rels: '' },
+      media: {},
+    })};
+    const before = Docs.count();
+    window.__emitOpenPaths(['C:/shell/letter.docx']);
+    await new Promise((r) => setTimeout(r, 400));
+    const doc = Docs.active();
+    const first = {
+      before, after: Docs.count(), reads: window.__docxReads,
+      name: doc.name, path: doc.path, text: doc.text, view: doc.view,
+      imported: doc.imported, dirty: Docs.isDirty(doc),
+      richShown: Rich.isShown(),
+      mode: document.getElementById('editorWrap').dataset.mode,
+      richPaneHidden: document.getElementById('richPane').hidden,
+      ribbonButtons: document.querySelectorAll('#richRibbon button').length,
+    };
+    // A second open of the same file focuses the existing tab.
+    window.__emitOpenPaths(['C:/shell/letter.docx']);
+    await new Promise((r) => setTimeout(r, 300));
+    const afterAgain = Docs.count();
+    // Autosave ticks every 5 s: an imported tab must not write its .md until
+    // the user saves explicitly.
+    await new Promise((r) => setTimeout(r, 5300));
+    const autosaved = (window.__saveCalls || [])
+      .some((c) => /letter\\.md$/.test(String(c.filePath || '')));
+    // Explicit Save writes the markdown and clears the imported flag.
+    Commands.run('file.save');
+    await new Promise((r) => setTimeout(r, 200));
+    const savedDoc = Docs.active();
+    const saved = (window.__saveCalls || [])
+      .some((c) => String(c.filePath || '') === 'C:/shell/letter.md');
+    return {
+      ...first, afterAgain,
+      autosaved, saved,
+      afterSaveImported: savedDoc.imported, afterSaveDirty: Docs.isDirty(savedDoc),
+    };
+  })()`);
+  const shellDocxOk = shellDocx.reads === 1 && shellDocx.after === shellDocx.before + 1
+    && shellDocx.afterAgain === shellDocx.after
+    && shellDocx.name === 'letter.md' && shellDocx.path === 'C:/shell/letter.md'
+    && shellDocx.text === '# Imported from Word'
+    && shellDocx.view === 'rich' && shellDocx.richShown
+    && shellDocx.mode === 'rich' && !shellDocx.richPaneHidden
+    && shellDocx.ribbonButtons > 0
+    && shellDocx.imported && shellDocx.dirty
+    && !shellDocx.autosaved && shellDocx.saved
+    && !shellDocx.afterSaveImported && !shellDocx.afterSaveDirty;
+  line('docx-shell-open', shellDocxOk,
+    shellDocxOk
+      ? 'shell-opened .docx imported into letter.md in rich (Word) view; re-open focused the tab; autosave did not write the .md, explicit save did'
+      : JSON.stringify(shellDocx));
+
+  /* ================================================================ *
+   * 18d. File -> Open routes a .docx through the Word importer
+   * ================================================================ */
+  const openDialogDocx = await ev(`(async () => {
+    window.__docxReads = 0;
+    window.__mockDocx = ${JSON.stringify({
+      ok: true,
+      path: 'C:/picked/notes.docx',
+      xml: { document: IMPORT_XML, styles: '', numbering: '', rels: '' },
+      media: {},
+    })};
+    window.__mockOpenFiles = {
+      ok: true,
+      files: [
+        { path: 'C:/picked/plain.txt', text: 'plain text', encoding: 'utf8', bom: false, size: 10 },
+        { path: 'C:/picked/notes.docx', docx: true },
+      ],
+    };
+    const before = Docs.count();
+    Commands.run('file.open');
+    await new Promise((r) => setTimeout(r, 500));
+    const doc = Docs.active();
+    const tabs = Docs.all().map((d) => d.name);
+    window.__mockOpenFiles = null;
+    return {
+      before, after: Docs.count(), reads: window.__docxReads,
+      name: doc.name, path: doc.path, text: doc.text, view: doc.view,
+      imported: doc.imported, richShown: Rich.isShown(),
+      mode: document.getElementById('editorWrap').dataset.mode,
+      hasPlain: tabs.includes('plain.txt'), tabs,
+    };
+  })()`);
+  const openDialogOk = openDialogDocx.reads === 1
+    && openDialogDocx.after === openDialogDocx.before + 2
+    && openDialogDocx.name === 'notes.md' && openDialogDocx.path === 'C:/picked/notes.md'
+    && openDialogDocx.text === '# Imported from Word'
+    && openDialogDocx.view === 'rich' && openDialogDocx.richShown
+    && openDialogDocx.mode === 'rich' && openDialogDocx.imported
+    && openDialogDocx.hasPlain;
+  line('docx-open-dialog', openDialogOk,
+    openDialogOk
+      ? 'File -> Open opened the text file and imported the .docx into notes.md in rich view'
+      : JSON.stringify(openDialogDocx));
+
+  /* ================================================================ *
    * 19. Console health
    * ================================================================ */
 

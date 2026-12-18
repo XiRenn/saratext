@@ -256,15 +256,26 @@
 
   async function openPaths(paths) {
     if (!paths.length) return;
+    // Snapshot the live editor once, before any new tab is added. Stashing
+    // inside the loop would copy the still-displayed buffer onto whichever
+    // document was opened last.
+    stashActive();
     let last = null;
     for (const p of paths) {
+      // A .docx is a ZIP package, not text: import it and show the result in
+      // the Word-like rich view instead of pouring its bytes into the editor.
+      if (/\.docx$/i.test(p)) {
+        const doc = await importDocxFile(p);
+        if (doc) last = doc;
+        else Store.removeRecent(p);
+        continue;
+      }
       const res = await window.sara.readFile(p);
       if (!res.ok) {
         toast(`Could not open ${Docs.basename(p)}: ${res.error}`, 'error', 4200);
         Store.removeRecent(p);
         continue;
       }
-      stashActive();
       const doc = Docs.openFile(res.file);
       Store.addRecent(res.file.path);
       last = doc;
@@ -282,7 +293,15 @@
     if (!res.ok || !res.files) return;
     stashActive();
     let last = null;
+    let imported = 0;
     for (const file of res.files) {
+      // Main leaves .docx entries unread (they are ZIP packages); hand them
+      // to the Word importer instead of the text path.
+      if (file.docx || /\.docx$/i.test(file.path || '')) {
+        const doc = await importDocxFile(file.path);
+        if (doc) { last = doc; imported += 1; }
+        continue;
+      }
       last = Docs.openFile(file);
       Store.addRecent(file.path);
     }
@@ -290,7 +309,7 @@
     if (res.errors && res.errors.length) {
       toast(`${res.errors.length} file(s) could not be read`, 'warn');
     }
-    if (res.files.length === 1) toast(`Opened ${last.name}`, 'ok', 1600);
+    if (res.files.length === 1 && last && !imported) toast(`Opened ${last.name}`, 'ok', 1600);
   }
 
   /**
@@ -846,44 +865,66 @@
    * Import a Word (.docx) file. Main unzips the package and writes any media
    * beside it; the rich engine converts the OOXML parts into markdown. The
    * result opens in a new tab pointed at the matching .md path so relative
-   * image links resolve immediately, but stays dirty until the user saves.
+   * image links resolve immediately, stays dirty until the user saves, and is
+   * shown in the Word-like rich view. `path` is omitted when main should show
+   * the Import dialog; the caller presents the returned document.
    */
-  async function cmdImportDocx() {
+  async function importDocxFile(path = null, { notify = true } = {}) {
     if (!window.sara.readDocx || !window.SaraRich || !window.SaraRich.fromDocx) {
       toast('Word import is not available', 'warn', 2400);
-      return;
+      return null;
     }
-    const res = await window.sara.readDocx({});
+    const res = await window.sara.readDocx(path ? { path } : {});
     if (!res || !res.ok) {
-      if (res && res.canceled) return;
+      if (res && res.canceled) return null;
       toast(`Could not import Word file: ${(res && res.error) || 'unknown error'}`, 'error', 4200);
-      return;
+      return null;
     }
     let markdown = '';
     try {
       markdown = window.SaraRich.fromDocx(res.xml || {}, res.media || {});
     } catch (err) {
       toast(`Could not read the Word document: ${err.message}`, 'error', 4200);
-      return;
+      return null;
     }
     if (!markdown.trim()) {
       toast('No readable text found in that Word document', 'warn', 3600);
-      return;
+      return null;
     }
 
-    stashActive();
     const mdPath = String(res.path).replace(/\.docx$/i, '.md');
+    // Re-opening the same .docx (Explorer double-click, recent files) focuses
+    // the tab already backed by its .md instead of duplicating the path.
+    const existing = Docs.all().find(
+      (d) => d.path && d.path.toLowerCase() === mdPath.toLowerCase(),
+    );
+    if (existing) {
+      existing.view = 'rich';
+      Docs.setActive(existing.id);
+      Store.addRecent(res.path);
+      return existing;
+    }
+
     const doc = Docs.newDoc({
       path: mdPath,
       name: Docs.basename(mdPath),
       text: markdown,
       savedText: '',       // conversion is a new buffer, not a saved file
       eol: 'LF',
+      view: 'rich',        // a Word document opens on the paper page
+      imported: true,      // path is the target .md, not a file on disk yet
     });
     Docs.add(doc, { activate: true });
-    presentDoc(doc);
     Store.addRecent(res.path);
-    toast(`Imported ${Docs.basename(res.path)} — save to create ${Docs.basename(mdPath)}`, 'ok', 3600);
+    if (notify) {
+      toast(`Imported ${Docs.basename(res.path)} — save to create ${Docs.basename(mdPath)}`, 'ok', 3600);
+    }
+    return doc;
+  }
+
+  async function cmdImportDocx() {
+    const doc = await importDocxFile();
+    if (doc) presentDoc(doc);
   }
 
   /**
@@ -999,8 +1040,10 @@
         savedAt: Date.now(),
       });
 
-      // Files that already have a path are written straight through.
-      if (doc.path && Store.get('autoSaveEnabled')) {
+      // Files that already have a path are written straight through. An
+      // imported .docx points at its target .md, which must not be created
+      // until the user saves explicitly.
+      if (doc.path && !doc.imported && Store.get('autoSaveEnabled')) {
         const res = await window.sara.saveFile({
           filePath: doc.path,
           contents: doc.text,

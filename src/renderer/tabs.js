@@ -59,6 +59,12 @@ const Docs = (() => {
        * left in - the same reasoning as `caret` and `scrollTop`.
        */
       view: 'edit',
+      /**
+       * True for a document converted from a .docx: `path` is the target .md
+       * that does not exist yet, so autosave must wait for an explicit save
+       * instead of silently creating the file next to the source document.
+       */
+      imported: false,
       dirty: false,
       size: 0,
       ...overrides,
@@ -202,6 +208,7 @@ const Docs = (() => {
     if (text !== undefined) doc.text = text;
     doc.savedText = doc.text;
     doc.dirty = false;
+    doc.imported = false;
     fire('change', { type: 'saved', doc });
   }
 

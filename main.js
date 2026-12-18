@@ -410,6 +410,13 @@ const TEXT_FILTERS = [
   { name: 'All Files', extensions: ['*'] },
 ];
 
+/** The Open dialog also offers Word documents, which the renderer imports. */
+const OPEN_FILTERS = [
+  { name: 'Text & Markdown', extensions: TEXT_FILTERS[0].extensions },
+  { name: 'Word Document', extensions: ['docx'] },
+  TEXT_FILTERS[1],
+];
+
 /** Write via a temp file + rename so an interrupted save cannot truncate the target. */
 async function atomicWrite(target, contents, encoding = 'utf8') {
   const dir = path.dirname(target);
@@ -685,6 +692,7 @@ function registerIPC() {
 
     if (opts.path) {
       // Caller already knows the path (drag/drop or recent files) - no dialog.
+      if (/\.docx$/i.test(opts.path)) return { ok: true, files: [{ path: opts.path, docx: true }] };
       try {
         return { ok: true, files: [await readTextFile(opts.path)] };
       } catch (err) {
@@ -696,7 +704,7 @@ function registerIPC() {
     const result = await dialog.showOpenDialog(win, {
       title: opts.title || 'Open',
       defaultPath: opts.defaultPath,
-      filters: TEXT_FILTERS,
+      filters: OPEN_FILTERS,
       properties,
     });
     if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
@@ -704,6 +712,12 @@ function registerIPC() {
     const files = [];
     const errors = [];
     for (const filePath of result.filePaths) {
+      // .docx is a ZIP package, not text: leave it unread for the renderer's
+      // Word importer to pick up.
+      if (/\.docx$/i.test(filePath)) {
+        files.push({ path: filePath, docx: true });
+        continue;
+      }
       try {
         const data = await readTextFile(filePath);
         files.push({ ...data, path: filePath });

@@ -66,7 +66,12 @@ opens a real `.docx` as an editable markdown tab: headings, alignment, lists and
 task boxes, tables, quotes, code blocks, links and pictures come across, and
 embedded images are written to `images/` beside the file. The importer handles
 both stored and deflated Word packages and never executes anything from the
-document. `Ctrl+Shift+I` (or the ribbon's image
+document. Opening a `.docx` from Windows Explorer (or dropping it on the window)
+runs the same importer and lands directly in the Word-like rich view; the
+installer registers `.docx` alongside `.txt` as a file association, and the
+Open dialog accepts Word documents too. Imported tabs stay dirty in memory
+(autosave only snapshots a draft) — the `.md` file is not created beside the
+source until you save explicitly. `Ctrl+Shift+I` (or the ribbon's image
 button, Format menu, or right-click) inserts a picture from a file picker: save
 the document first, and files outside its folder are copied into `images/`
 (reusing identical files and adding `-2`, `-3`… on name clashes). Dragging image
@@ -333,8 +338,10 @@ bullet/ordered/nesting (including `startOverride`), paragraph borders decide
 quotes and rules, and the `☐`/`☑` glyphs written by our exporter become task
 items. Relationship targets are filtered with the same `safeHref` used by
 export, so a hostile `javascript:` URL stays inert text. The result opens as a
-new, dirty markdown tab pointed at the matching `.md` path, which makes the
-extracted pictures resolve immediately; nothing is written until the user saves.
+new, dirty markdown tab pointed at the matching `.md` path in the rich (Word)
+view, which makes the extracted pictures resolve immediately; the tab carries
+an `imported` flag so autosave never creates that `.md` behind the user's back —
+nothing is written until the user saves explicitly, which clears the flag.
 
 **Find & replace is view-agnostic.** The find bar owns the UI and the current
 match; match discovery, highlighting, selection and replacement go through a
