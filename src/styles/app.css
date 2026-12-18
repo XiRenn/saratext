@@ -507,6 +507,13 @@ body {
 .highlightLayer mark.hl-cur {
   background: var(--match-cur-bg);
 }
+/* The matching bracket pair at the caret. Same layer, different colour so
+   it reads as "paired" rather than as a search hit. */
+.highlightLayer mark.hl-bracket {
+  background: var(--bracket-bg);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--bracket-ring);
+}
 
 .editor {
   z-index: 2;

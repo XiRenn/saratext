@@ -26,6 +26,19 @@ current-line band, word wrap, zoom 50–300%, duplicate/delete/move lines, line
 comment toggle, indent/outdent across selections, case conversion, trim trailing
 whitespace.
 
+**IDE-style editing** — `Enter` keeps the current line's indentation, adds one
+level after an opening bracket, and splits an empty `()`, `[]` or `{}` pair
+across three lines with the caret on the indented middle one. Typing `(`, `[`
+or `{` auto-closes the pair and wraps a selection when there is one; typing a
+closing bracket directly in front of its twin steps over it instead (quotes are
+left alone, so an apostrophe never turns into a pair). The matching bracket
+pair at the caret is painted in the highlight layer as you move through the
+document. `Ctrl+Shift+G` opens **Go to Symbol**, a fuzzy quick-pick over the
+document outline — markdown headings (fenced code blocks excluded) plus common
+definitions: JS/TS functions, classes and arrow/function bindings, Python
+`def`/`class`, Go `func`/`type`, Rust `fn`/`struct`/`enum`/`trait`, and
+indented methods — and jumps straight to the chosen line and name.
+
 **Right-click context menus** — Right-clicking anywhere gives you the commands
 that make sense *there*: the editor gets cut/copy/paste and the text transforms,
 the tab strip gets close/reopen, the gutter gets go-to-line, and the chrome gets
@@ -138,6 +151,9 @@ fullscreen, custom dark-theme menu bar, native unsaved-changes guards.
 | `Alt+↑` / `Alt+↓` | Move line up / down |
 | `Ctrl+/` | Toggle line comment (`//`) |
 | `Tab` / `Shift+Tab` | Insert an indent at the caret, or indent/outdent the selected lines |
+| `(` / `[` / `{` | Auto-close the bracket pair (wraps a selection) |
+| `)` / `]` / `}` | Step over the twin bracket when it is right in front of the caret |
+| `Enter` | Auto-indent: keep indentation, +1 level after an opening bracket, split `{|}` |
 
 Right-click adds **Cut / Copy / Paste / Select All**, the case conversions
 (UPPER, lower, Title Case), Trim Trailing Whitespace, and Truncate Selection —
@@ -150,6 +166,7 @@ all scoped to the current selection.
 | `Ctrl+H` | Find & Replace |
 | `F3` / `Shift+F3` | Find next / previous |
 | `Ctrl+G` | Go to line |
+| `Ctrl+Shift+G` | Go to symbol (headings / functions / classes quick-pick) |
 | `Alt+C` / `Alt+W` / `Alt+R` | Toggle match case / whole word / regex |
 | `Esc` | Close the find bar |
 
@@ -228,7 +245,8 @@ src/
     editor.js            Textarea engine: gutter, highlight layer, line ops
     tabs.js              Document / tab model
     search.js            Find & replace (drives the textarea or the rich view)
-    palette.js           Command palette (fuzzy search)
+    palette.js           Command palette (fuzzy search; also drives Go to Symbol)
+    outline.js           Document outline: markdown headings + common code definitions
     menubar.js           Custom menu bar
     contextmenu.js       Right-click menus (per-region item lists)
     fontdialog.js        Editor / Document font picker (family, size, ligatures)
@@ -250,6 +268,7 @@ scripts/
   test-menu.js           Menu bar regression suite (npm run test:menu)
   test-context-font.js   Context menu + font dialog suite (npm run test:ui)
   test-editor-keys.js    Tab / Shift+Tab editing contract (npm run test:keys)
+  test-ide.js            Auto-indent, auto-pair, bracket matching, outline + Go to Symbol (npm run test:ide)
   test-preview.js        Markdown preview suite (npm run test:preview)
   test-rich.js           Rich mode suite: codec round-trip, alignment, images + insert image, editing, find/replace, PDF + .docx export/import (npm run test:rich)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
@@ -271,6 +290,20 @@ second view over the same markdown buffer rather than a replacement: the
 single source of truth, and crossing between the two is an explicit parse /
 serialize at the boundary. The trade-off is one shared undo stack across tabs
 and per-view undo history, which matches Notepad++ behaviour.
+
+**IDE niceties ride on the same textarea.** Auto-indent and bracket pairing are
+keydown handlers that funnel through `Editor.replaceRange` (`execCommand
+insertText`), so every auto-inserted character is a normal edit in the native
+undo stack, and both bail out while an IME is composing (`isComposing` /
+keyCode 229). Bracket matching reuses the existing highlight layer: the
+matching pair is painted as `<mark class="hl-bracket">` alongside find matches,
+and matches win when the two overlap. The layer is rebuilt only when its inputs
+change — the text, the find matches, or the bracket pair at the caret — through
+a small version key, so moving the caret across plain text costs nothing even
+with a large match set open. The outline is pure text analysis —
+markdown headings outside fences plus regex-recognised definitions — and Go to
+Symbol is the command palette in a second mode, so it inherits the same fuzzy
+scoring and keyboard navigation without a second overlay.
 
 **The rich engine is a local bundle.** `rich-src/` is a ProseMirror schema whose
 nodes are exactly the markdown subset `markdown.js` renders. It is bundled by
@@ -555,6 +588,7 @@ npm run test:bridge        # the mock bridge the preview server injects parses
 npm run test:menu          # menu bar: every dropdown, every item, layering, keyboard
 npm run test:ui            # context menus + font dialog
 npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent lines
+npm run test:ide           # auto-indent, auto-pair, bracket matching, outline + Go to Symbol
 npm run test:preview       # markdown rendering, layout modes, link routing
 npm run test:rich          # rich mode: round-trip codec, alignment, images, editing, find/replace, save, PDF + .docx payloads
 ```

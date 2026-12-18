@@ -1182,6 +1182,26 @@
     StatusBar.flash(`Line ${n}`);
   }
 
+  /**
+   * Go to Symbol: list the document's outline (markdown headings, common
+   * code definitions) in the fuzzy quick-pick and jump to the chosen line.
+   * Source mode only, like Go to Line - the rich page owns its own caret.
+   */
+  function cmdGoToSymbol() {
+    const doc = activeDocOrWarn();
+    if (!doc) return;
+    const symbols = Outline.extract(currentText());
+    if (!symbols.length) { toast('No symbols in this document', 'info', 1800); return; }
+    Palette.openSymbols(symbols, (sym) => {
+      Editor.goToLine(sym.line);
+      const from = Editor.lineStart(sym.line);
+      const to = Editor.lineEnd(sym.line);
+      const offset = Math.min(to, from + Math.max(0, sym.col || 0));
+      Editor.setSelection(offset, offset);
+      StatusBar.flash(`${sym.kind}: ${sym.text}`, 1800);
+    });
+  }
+
   function cmdSelectAll() {
     if (isRichMode()) { cmdFormat('selectAll'); return; }
     Editor.selectAll();
@@ -1270,10 +1290,13 @@
         '  Alt+↑ / Alt+↓     Move line up / down',
         '  Ctrl+/            Toggle comment',
         '  Tab / Shift+Tab   Indent at caret / selected lines',
+        '  ( [ {             Auto-close bracket pairs (wraps a selection)',
+        '  Enter             Keep indentation; +1 level after an opening bracket',
         '',
         'SEARCH',
         '  Ctrl+F            Find         Ctrl+H        Replace',
         '  F3 / Shift+F3     Next / prev  Ctrl+G        Go to line',
+        '  Ctrl+Shift+G      Go to symbol (headings / functions / classes)',
         '',
         'VIEW',
         '  Ctrl+Shift+F      Choose font',
@@ -1612,6 +1635,8 @@
       run: () => { if (Search.isOpen()) Search.prev(); else Search.openFind(); } });
     C.register({ id: 'search.goToLine', label: 'Go to Line…', accel: 'ctrl+g', category: 'Search',
       enabled: sourceMode, run: cmdGoToLine });
+    C.register({ id: 'search.goToSymbol', label: 'Go to Symbol…', accel: 'ctrl+shift+g', category: 'Search',
+      enabled: sourceMode, run: cmdGoToSymbol });
 
     /* -- View ------------------------------------------------------- */
     C.register({ id: 'view.font', label: 'Font…', accel: 'ctrl+shift+f', category: 'View',
@@ -1705,7 +1730,7 @@
     C.menu('Search', [
       'search.find', 'search.replace', '-',
       'search.next', 'search.prev', '-',
-      'search.goToLine',
+      'search.goToLine', 'search.goToSymbol',
     ]);
     C.menu('View', [
       'view.font', 'view.zoomIn', 'view.zoomOut', 'view.zoomReset', '-',

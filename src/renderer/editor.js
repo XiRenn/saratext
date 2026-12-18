@@ -19,6 +19,12 @@
 const Editor = (() => {
   const DEFAULT_LINE_HEIGHT = 19;
 
+  /** Bracket pairs the source editor auto-closes and matches. */
+  const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}' };
+  const BRACKET_CLOSERS = { ')': '(', ']': '[', '}': '{' };
+  const isOpenBracket = (ch) => Object.prototype.hasOwnProperty.call(BRACKET_PAIRS, ch);
+  const isCloseBracket = (ch) => Object.prototype.hasOwnProperty.call(BRACKET_CLOSERS, ch);
+
   let ta = null;          // textarea
   let gutter = null;
   let highlight = null;
@@ -34,6 +40,21 @@ const Editor = (() => {
   let matchSpans = [];
   /** Index of the "current" match, or -1. */
   let currentMatch = -1;
+
+  /**
+   * Highlight-layer cache.
+   *
+   * Repainting the layer means writing the whole document into `innerHTML`,
+   * so doing it on every caret move is O(document) per keypress - painful on
+   * a large file with the find bar open. Instead, `renderHighlight()` builds
+   * a small key out of the three things the layer depends on: the text
+   * (textVersion), the find matches (matchVersion + currentMatch) and the
+   * matching bracket pair. When the key is unchanged the DOM is left alone
+   * and only the scroll offset is synced.
+   */
+  let textVersion = 0;
+  let matchVersion = 0;
+  let lastHighlightKey = '';
 
   /* ---------------------------------------------------------------- *
    * Setup
@@ -55,7 +76,7 @@ const Editor = (() => {
     ta.addEventListener('input', () => {
       onChange();
       // Text changed: any painted matches are stale.
-      if (matchSpans.length) { matchSpans = []; currentMatch = -1; }
+      if (matchSpans.length) { matchSpans = []; currentMatch = -1; matchVersion++; }
       render();
       onCaret();
     });
@@ -86,6 +107,22 @@ const Editor = (() => {
       if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         if (e.shiftKey) outdent(); else indent();
+        return;
+      }
+      // Enter keeps the current indentation (and opens a block after an
+      // opening bracket). Left alone while an IME is composing, or the
+      // composition would be committed twice.
+      if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.metaKey
+          && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        autoIndent();
+        return;
+      }
+      // Typing an opening bracket inserts its pair; typing a closing
+      // bracket directly in front of its twin steps over it instead.
+      if (!e.isComposing && e.keyCode !== 229
+          && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (tryAutoPair(e.key)) e.preventDefault();
       }
     });
 
@@ -247,6 +284,10 @@ const Editor = (() => {
   }
 
   function render() {
+    // The text may have changed (typing, a new tab, a programmatic setText),
+    // so any cached highlight is stale. `render()` runs once per content
+    // change, not per caret move, so this is the right place to bump.
+    textVersion++;
     renderGutter(false);
     renderHighlight();
     positionBand();
@@ -294,32 +335,53 @@ const Editor = (() => {
   }
 
   /**
-   * Paint the current-line band plus any find matches. The layer is
-   * colour-transparent text: only backgrounds are visible, and because it
-   * uses the same font metrics as the textarea the bands line up exactly.
+   * Paint find matches and the matching bracket pair under the caret. The
+   * layer is colour-transparent text: only backgrounds are visible, and
+   * because it uses the same font metrics as the textarea the bands line up
+   * exactly. Matches win over brackets when the two overlap.
    */
   function renderHighlight() {
     if (!highlight || !ta) return;
-    if (!matchSpans.length) {
-      highlight.innerHTML = '';
+    const text = ta.value;
+    const pair = findBracketMatch();
+    const key = `${textVersion}:${matchVersion}:${currentMatch}:${pair ? `${pair.open},${pair.close}` : ''}`;
+    if (key === lastHighlightKey) {
+      // Nothing the layer paints has changed - moving the caret around plain
+      // text must not rebuild the document-sized markup.
       highlight.scrollTop = ta.scrollTop;
       highlight.scrollLeft = ta.scrollLeft;
       return;
     }
+    lastHighlightKey = key;
 
-    const text = ta.value;
-    // Build a list of non-overlapping cut points across all spans.
     const spans = matchSpans
-      .map((s, i) => ({ ...s, index: i }))
+      .map((s, i) => ({ start: s.start, end: s.end, kind: i === currentMatch ? 'cur' : 'match' }))
       .filter((s) => s.end > s.start)
       .sort((a, b) => a.start - b.start);
+
+    if (pair) {
+      for (const pos of [pair.open, pair.close]) {
+        if (!spans.some((s) => pos >= s.start && pos < s.end)) {
+          spans.push({ start: pos, end: pos + 1, kind: 'bracket' });
+        }
+      }
+      spans.sort((a, b) => a.start - b.start);
+    }
+
+    if (!spans.length) {
+      if (highlight.innerHTML) highlight.innerHTML = '';
+      highlight.scrollTop = ta.scrollTop;
+      highlight.scrollLeft = ta.scrollLeft;
+      return;
+    }
 
     let html = '';
     let cursor = 0;
     for (const span of spans) {
       if (span.start < cursor) continue;      // overlapping match, skip
       html += escapeHtml(text.slice(cursor, span.start));
-      const cls = span.index === currentMatch ? ' class="hl-cur"' : '';
+      const cls = span.kind === 'cur' ? ' class="hl-cur"'
+        : span.kind === 'bracket' ? ' class="hl-bracket"' : '';
       html += `<mark${cls}>${escapeHtml(text.slice(span.start, span.end))}</mark>`;
       cursor = span.end;
     }
@@ -333,12 +395,15 @@ const Editor = (() => {
   function setMatches(spans, current = -1) {
     matchSpans = spans || [];
     currentMatch = current;
+    matchVersion++;
     renderHighlight();
   }
 
   function refreshCaret() {
     renderGutter(true);
     positionBand();
+    // The matching bracket pair follows the caret, so repaint it here.
+    renderHighlight();
     onCaret();
   }
 
@@ -374,6 +439,9 @@ const Editor = (() => {
     try { ok = document.execCommand('insertText', false, insert); } catch { ok = false; }
     if (!ok) {
       ta.setRangeText(insert, start, end, selectAfter ? 'select' : 'end');
+      // `setRangeText` does not fire `input`, so invalidate the highlight
+      // cache here; the execCommand path is covered by the input handler.
+      textVersion++;
       onChange();
     }
     if (!selectAfter) {
@@ -386,6 +454,111 @@ const Editor = (() => {
   function insertAtCaret(text) {
     const { start, end } = getSelection();
     replaceRange(start, end, text);
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Auto-indent, bracket pairing and bracket matching
+   * ---------------------------------------------------------------- */
+
+  /**
+   * Enter. The new line inherits the current line's leading whitespace and
+   * gains one level after an opening bracket. When the caret sits inside an
+   * empty `{|}` pair, the pair is split across three lines with the caret
+   * on the indented middle one - the usual block-opening gesture.
+   */
+  function autoIndent() {
+    const { start, end } = getSelection();
+    const text = ta.value;
+    const from = lineStart(lineAt(start));
+    const before = text.slice(from, start);
+    const indent = (before.match(/^[ \t]*/) || [''])[0];
+    const opener = before.replace(/[ \t]+$/, '').slice(-1);
+    const closer = BRACKET_PAIRS[opener];
+    const unit = tabUnit();
+
+    if (closer && start === end && text[end] === closer) {
+      replaceRange(start, end, `\n${indent}${unit}\n${indent}`, false);
+      const pos = start + 1 + indent.length + unit.length;
+      ta.setSelectionRange(pos, pos);
+      refreshCaret();
+      return;
+    }
+
+    replaceRange(start, end, `\n${indent}${closer ? unit : ''}`, false);
+  }
+
+  /**
+   * Auto-pair for `(`, `[` and `{`. Returns true when the key was handled:
+   *   - bare caret: insert the pair and sit between the two characters,
+   *   - selection: wrap it, keeping the selected text selected inside,
+   *   - closing bracket in front of its twin: step over it.
+   * Quotes are deliberately left alone - this is still a notepad, and an
+   * auto-closed apostrophe is wrong more often than it helps.
+   */
+  function tryAutoPair(key) {
+    if (!key || key.length !== 1) return false;
+    if (isOpenBracket(key)) {
+      const { start, end, text } = getSelection();
+      const close = BRACKET_PAIRS[key];
+      if (start !== end) {
+        replaceRange(start, end, key + text + close, false);
+        ta.setSelectionRange(start + 1, end + 1);
+        refreshCaret();
+        return true;
+      }
+      replaceRange(start, end, key + close, false);
+      ta.setSelectionRange(start + 1, start + 1);
+      refreshCaret();
+      return true;
+    }
+    if (isCloseBracket(key)) {
+      const { start, end } = getSelection();
+      if (start === end && ta.value[start] === key) {
+        ta.setSelectionRange(start + 1, start + 1);
+        refreshCaret();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The bracket pair touching the caret, or null. The caret "touches" a
+   * bracket when it sits immediately before it or immediately after it.
+   * Scanning is a plain depth count over the same bracket kind; brackets in
+   * strings and comments are not special-cased - good enough for a plain
+   * text editor and predictable.
+   * @returns {{open:number, close:number}|null} offsets into the text
+   */
+  function findBracketMatch(offset = ta.selectionStart) {
+    const text = ta.value;
+    let index = -1;
+    if (offset < text.length && (isOpenBracket(text[offset]) || isCloseBracket(text[offset]))) index = offset;
+    else if (offset > 0 && (isOpenBracket(text[offset - 1]) || isCloseBracket(text[offset - 1]))) index = offset - 1;
+    if (index === -1) return null;
+
+    const ch = text[index];
+    let depth = 0;
+    if (isOpenBracket(ch)) {
+      const close = BRACKET_PAIRS[ch];
+      for (let i = index; i < text.length; i++) {
+        if (text[i] === ch) depth++;
+        else if (text[i] === close) {
+          depth--;
+          if (depth === 0) return { open: index, close: i };
+        }
+      }
+      return null;
+    }
+    const open = BRACKET_CLOSERS[ch];
+    for (let i = index; i >= 0; i--) {
+      if (text[i] === ch) depth++;
+      else if (text[i] === open) {
+        depth--;
+        if (depth === 0) return { open: i, close: index };
+      }
+    }
+    return null;
   }
 
   /**
@@ -571,6 +744,9 @@ const Editor = (() => {
     const col = caret().col;
 
     ta.value = lines.join('\n');
+    // Direct `.value` assignment does not fire `input`; invalidate the
+    // highlight cache so stale marks are not kept at the old offsets.
+    textVersion++;
     const newStart = lineStart(target) + (col - 1);
     ta.setSelectionRange(newStart, newStart);
     onChange();
@@ -807,6 +983,7 @@ const Editor = (() => {
     getText, setText, lineAt, lineStart, lineEnd, lineCount, currentLine, caret,
     getSelection, setSelection, selectRange, replaceRange, insertAtCaret, cutSelection,
     scrollCaretIntoView, selectAll, goToLine,
+    autoIndent, tryAutoPair, findBracketMatch,
     indent, outdent, moveLine, deleteLine, duplicateLine, toggleComment,
     applyFont, resetFont, fontStack, setWrap,
     findMatches, setMatches, matchIndexAtCaret,

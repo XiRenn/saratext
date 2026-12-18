@@ -64,6 +64,8 @@ html[data-theme="dark"] {
   --match-bg:      rgba(153, 246, 228, 0.25);
   --match-cur-bg:  rgba(153, 246, 228, 0.50);
   --match-cur-fg:  #14161a;
+  --bracket-bg:    rgba(224, 175, 104, 0.30);
+  --bracket-ring:  rgba(224, 175, 104, 0.80);
 
   --scrollbar:     #3a3f4a;
   --scrollbar-hover: #4c525f;
@@ -119,6 +121,8 @@ html[data-theme="light"] {
   --match-bg:      rgba(153, 246, 228, 0.45);
   --match-cur-bg:  #99f6e4;
   --match-cur-fg:  #14161a;
+  --bracket-bg:    rgba(169, 116, 26, 0.22);
+  --bracket-ring:  rgba(169, 116, 26, 0.70);
 
   --scrollbar:     #c3c9d4;
   --scrollbar-hover: #a7aebd;

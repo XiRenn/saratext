@@ -14,10 +14,16 @@ const Palette = (() => {
   let selected = 0;
   let visible = false;
   let onPickRecent = () => {};
+  /** 'commands' (the palette) or 'symbols' (Go to Symbol). */
+  let mode = 'commands';
+  let symbols = [];
+  let onPickSymbol = () => {};
+  let defaultPlaceholder = '';
 
   function init(refs, options = {}) {
     els = refs;
     onPickRecent = options.onPickRecent || (() => {});
+    defaultPlaceholder = els.input.placeholder || '';
 
     els.input.addEventListener('input', () => build(els.input.value));
     els.input.addEventListener('keydown', onKeydown);
@@ -71,6 +77,21 @@ const Palette = (() => {
   function build(query) {
     const q = (query || '').trim();
 
+    if (mode === 'symbols') {
+      // Same fuzzy scoring as commands; an empty query keeps document order.
+      items = symbols
+        .map((sym) => {
+          const s = q ? score(q, `${sym.text} ${sym.kind}`) : 1;
+          return s === null ? null : { type: 'symbol', sym, score: s };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 200);
+      selected = 0;
+      render();
+      return;
+    }
+
     const commands = Commands.all()
       .filter((cmd) => !cmd.hidden)
       .filter((cmd) => cmd.enabled())
@@ -100,7 +121,9 @@ const Palette = (() => {
 
   function render() {
     if (!items.length) {
-      els.list.innerHTML = '<div class="palette__empty">No matching commands</div>';
+      els.list.innerHTML = mode === 'symbols'
+        ? '<div class="palette__empty">No matching symbols</div>'
+        : '<div class="palette__empty">No matching commands</div>';
       return;
     }
 
@@ -113,7 +136,21 @@ const Palette = (() => {
       const label = document.createElement('span');
       label.className = 'palette__label';
 
-      if (item.type === 'file') {
+      if (item.type === 'symbol') {
+        const sym = item.sym;
+        // Indent by nesting depth so the outline reads like a tree.
+        row.style.paddingLeft = `${10 + Math.min(6, sym.depth || 0) * 14}px`;
+        row.dataset.kind = sym.kind;
+        row.dataset.line = String(sym.line);
+        label.textContent = sym.text;
+        const kind = document.createElement('span');
+        kind.className = 'palette__cat';
+        kind.textContent = sym.kind;
+        const lineNo = document.createElement('span');
+        lineNo.className = 'palette__accel';
+        lineNo.textContent = `Ln ${sym.line}`;
+        row.append(label, kind, lineNo);
+      } else if (item.type === 'file') {
         label.textContent = Docs.basename(item.path);
         const cat = document.createElement('span');
         cat.className = 'palette__cat';
@@ -199,11 +236,16 @@ const Palette = (() => {
     const item = items[i];
     if (!item) return;
     close();
-    if (item.type === 'file') onPickRecent(item.path);
+    if (item.type === 'symbol') onPickSymbol(item.sym);
+    else if (item.type === 'file') onPickRecent(item.path);
     else Commands.run(item.cmd.id);
   }
 
   function open(seed = '') {
+    mode = 'commands';
+    symbols = [];
+    els.input.placeholder = defaultPlaceholder;
+    els.overlay.dataset.mode = 'commands';
     visible = true;
     els.overlay.hidden = false;
     els.input.value = seed;
@@ -212,15 +254,37 @@ const Palette = (() => {
     els.input.select();
   }
 
+  /**
+   * Symbol mode: the same fuzzy list, over the document outline. The pick
+   * callback receives the chosen symbol object; the caller jumps to it.
+   */
+  function openSymbols(list, onPick) {
+    mode = 'symbols';
+    symbols = list || [];
+    onPickSymbol = onPick || (() => {});
+    els.input.placeholder = 'Type a symbol…';
+    els.overlay.dataset.mode = 'symbols';
+    visible = true;
+    els.overlay.hidden = false;
+    els.input.value = '';
+    build('');
+    els.input.focus();
+    els.input.select();
+  }
+
   function close() {
     if (!visible) return;
     visible = false;
     els.overlay.hidden = true;
+    els.overlay.dataset.mode = 'commands';
+    els.input.placeholder = defaultPlaceholder;
+    mode = 'commands';
+    symbols = [];
     items = [];
     Editor.element.focus();
   }
 
   const isOpen = () => visible;
 
-  return { init, open, close, isOpen, build };
+  return { init, open, openSymbols, close, isOpen, build };
 })();
