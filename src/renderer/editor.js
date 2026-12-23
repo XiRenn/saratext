@@ -40,6 +40,9 @@ const Editor = (() => {
   let matchSpans = [];
   /** Index of the "current" match, or -1. */
   let currentMatch = -1;
+  /** Sentence being read aloud, as a raw [start, end) range, or null. */
+  let readingRange = null;
+  let readVersion = 0;
 
   /**
    * Highlight-layer cache.
@@ -344,7 +347,7 @@ const Editor = (() => {
     if (!highlight || !ta) return;
     const text = ta.value;
     const pair = findBracketMatch();
-    const key = `${textVersion}:${matchVersion}:${currentMatch}:${pair ? `${pair.open},${pair.close}` : ''}`;
+    const key = `${textVersion}:${matchVersion}:${currentMatch}:${readVersion}:${pair ? `${pair.open},${pair.close}` : ''}`;
     if (key === lastHighlightKey) {
       // Nothing the layer paints has changed - moving the caret around plain
       // text must not rebuild the document-sized markup.
@@ -368,7 +371,24 @@ const Editor = (() => {
       spans.sort((a, b) => a.start - b.start);
     }
 
-    if (!spans.length) {
+    // The sentence being read aloud is painted underneath: only the parts
+    // no match or bracket already owns, so find hits keep their colour.
+    let paint = spans;
+    if (readingRange) {
+      const free = [];
+      let cursor = readingRange.start;
+      for (const s of spans) {
+        if (s.end <= cursor) continue;
+        if (s.start >= readingRange.end) break;
+        if (s.start > cursor) free.push({ start: cursor, end: s.start, kind: 'read' });
+        cursor = Math.max(cursor, s.end);
+        if (cursor >= readingRange.end) break;
+      }
+      if (cursor < readingRange.end) free.push({ start: cursor, end: readingRange.end, kind: 'read' });
+      paint = [...spans, ...free].sort((a, b) => a.start - b.start);
+    }
+
+    if (!paint.length) {
       if (highlight.innerHTML) highlight.innerHTML = '';
       highlight.scrollTop = ta.scrollTop;
       highlight.scrollLeft = ta.scrollLeft;
@@ -377,11 +397,13 @@ const Editor = (() => {
 
     let html = '';
     let cursor = 0;
-    for (const span of spans) {
+    for (const span of paint) {
       if (span.start < cursor) continue;      // overlapping match, skip
+      if (span.start > text.length) break;
       html += escapeHtml(text.slice(cursor, span.start));
       const cls = span.kind === 'cur' ? ' class="hl-cur"'
-        : span.kind === 'bracket' ? ' class="hl-bracket"' : '';
+        : span.kind === 'bracket' ? ' class="hl-bracket"'
+        : span.kind === 'read' ? ' class="hl-read"' : '';
       html += `<mark${cls}>${escapeHtml(text.slice(span.start, span.end))}</mark>`;
       cursor = span.end;
     }
@@ -397,6 +419,50 @@ const Editor = (() => {
     currentMatch = current;
     matchVersion++;
     renderHighlight();
+  }
+
+  /**
+   * Mark the sentence currently being read aloud (Read Aloud), or clear it
+   * with `null`. The range is in raw textarea offsets, the same coordinates
+   * find matches use.
+   */
+  function setReadingRange(range) {
+    const next = range && range.end > range.start
+      ? { start: Math.max(0, range.start), end: range.end }
+      : null;
+    const same = (!next && !readingRange)
+      || (next && readingRange && next.start === readingRange.start && next.end === readingRange.end);
+    if (same) return;
+    readingRange = next;
+    readVersion++;
+    renderHighlight();
+  }
+
+  /**
+   * Scroll just enough to bring a raw [start, end) range into view, leaving
+   * a line of context above and below. Used by Read Aloud to follow the
+   * spoken sentence; the gutter and highlight layer are scrolled in step.
+   */
+  function revealRange(start, end = start) {
+    if (!ta) return;
+    const firstLine = lineAt(start);
+    const lastLine = lineAt(Math.max(start, end - 1));
+    const top = metrics.paddingTop + (firstLine - 1) * metrics.lineHeight;
+    const bottom = metrics.paddingTop + lastLine * metrics.lineHeight;
+    const viewTop = ta.scrollTop;
+    const viewBottom = viewTop + ta.clientHeight;
+    let next = viewTop;
+    if (top < viewTop + metrics.lineHeight) next = Math.max(0, top - metrics.lineHeight * 2);
+    else if (bottom > viewBottom - metrics.lineHeight) next = bottom - ta.clientHeight + metrics.lineHeight * 2.5;
+    if (next === viewTop) return;
+    ta.scrollTop = next;
+    if (gutter) gutter.scrollTop = ta.scrollTop;
+    if (highlight) {
+      highlight.scrollTop = ta.scrollTop;
+      highlight.scrollLeft = ta.scrollLeft;
+    }
+    positionBand();
+    renderGutter(true);
   }
 
   function refreshCaret() {
@@ -987,6 +1053,7 @@ const Editor = (() => {
     indent, outdent, moveLine, deleteLine, duplicateLine, toggleComment,
     applyFont, resetFont, fontStack, setWrap,
     findMatches, setMatches, matchIndexAtCaret,
+    setReadingRange, revealRange,
     get element() { return ta; },
     get metrics() { return metrics; },
   };

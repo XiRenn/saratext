@@ -18,6 +18,33 @@ const StatusBar = (() => {
     els.wrap.addEventListener('click', () => Commands.run('view.toggleWrap'));
     els.encoding.addEventListener('click', () => Commands.run('file.encoding'));
     els.zoom.addEventListener('click', () => Commands.run('view.zoomReset'));
+    if (els.read) els.read.addEventListener('click', () => Commands.run('read.start'));
+    if (els.stop) els.stop.addEventListener('click', () => Commands.run('read.stop'));
+  }
+
+  /**
+   * Reflect the Read Aloud state on the status bar: one button that starts,
+   * pauses and resumes, plus a Stop button that only appears while active.
+   */
+  const READ_LABELS = {
+    idle: '▶ Read',
+    loading: '… Loading',
+    playing: '⏸ Pause',
+    paused: '▶ Resume',
+  };
+
+  function setReadState({ state = 'idle', index = 0, total = 0 } = {}) {
+    if (!els || !els.read) return;
+    const active = state !== 'idle';
+    els.read.textContent = READ_LABELS[state] || READ_LABELS.idle;
+    els.read.dataset.on = String(active);
+    if (active && total) {
+      const verb = state === 'playing' ? 'pause' : state === 'paused' ? 'resume' : 'stop';
+      els.read.title = `Read aloud — sentence ${Math.min(index + 1, total)} of ${total} (click to ${verb})`;
+    } else {
+      els.read.title = 'Read aloud (Ctrl+Shift+A)';
+    }
+    if (els.stop) els.stop.hidden = !active;
   }
 
   function update({ caret, doc, zoom, wrap, encoding, rich }) {
@@ -74,5 +101,5 @@ const StatusBar = (() => {
     els.encoding.title = `Encoding (indent: ${size} spaces)`;
   }
 
-  return { init, update, flash, setIndent };
+  return { init, update, flash, setIndent, setReadState };
 })();

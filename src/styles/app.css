@@ -514,6 +514,13 @@ body {
   border-radius: 2px;
   box-shadow: 0 0 0 1px var(--bracket-ring);
 }
+/* The sentence being read aloud (Read Aloud). Painted under find matches,
+   so it never steals a search hit's colour. */
+.highlightLayer mark.hl-read {
+  background: var(--read-bg);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--read-ring);
+}
 
 .editor {
   z-index: 2;
@@ -1087,6 +1094,9 @@ h6.md-h { color: var(--fg-muted); }
 }
 .status--btn:hover { background: var(--bg-hover); color: var(--fg); }
 .status--btn[data-on="true"] { color: var(--accent); }
+.status--read { min-width: 66px; text-align: left; }
+.status--stop { color: var(--danger); }
+.status--stop:hover { color: var(--danger); }
 .status--zoom { min-width: 38px; text-align: right; }
 .status__div {
   width: 1px; height: 11px;
@@ -1450,6 +1460,44 @@ h6.md-h { color: var(--fg-muted); }
 }
 .fontScope__btn:hover { color: var(--fg); }
 .fontScope__btn--active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* Read aloud dialog ------------------------------------------------------ */
+.modal--tts { width: min(520px, 92vw); }
+.ttsNote {
+  margin: 0 0 16px;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.ttsGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 16px;
+  margin-bottom: 14px;
+}
+.ttsGrid .fontField:last-child { grid-column: 1 / -1; }
+.ttsSelect {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+}
+.ttsSelect:focus { border-color: var(--accent); outline: none; }
+.ttsSampleField { margin-bottom: 18px; }
+.ttsSample {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-chrome);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.6;
+  user-select: text;
+}
 
 /* ================================ toasts =============================== */
 .toasts {

@@ -285,6 +285,8 @@ const ContextMenu = (() => {
       if (modal && !modal.hidden) return;
       const font = document.getElementById('fontOverlay');
       if (font && !font.hidden) return;
+      const tts = document.getElementById('ttsOverlay');
+      if (tts && !tts.hidden) return;
       if (typeof Palette !== 'undefined' && Palette.isOpen()) return;
 
       openAt(e.clientX, e.clientY, e);
@@ -311,7 +313,13 @@ const ContextMenu = (() => {
     // The safety net the menu bar also relies on.
     window.addEventListener('blur', () => close());
     window.addEventListener('resize', () => { if (panel) close(); });
-    window.addEventListener('wheel', () => { if (panel) close(); }, { passive: true, capture: true });
+    // Wheel anywhere outside dismisses; wheel *inside* the panel scrolls the
+    // panel itself (it is capped and overflow-y: auto), so leave it alone.
+    window.addEventListener('wheel', (e) => {
+      if (!panel) return;
+      if (panel.contains(e.target)) return;
+      close();
+    }, { passive: true, capture: true });
 
     // Keyboard: the panel is a normal focusable menu.
     document.addEventListener('keydown', (e) => {
@@ -383,6 +391,7 @@ const ContextMenu = (() => {
   register('editor', [
     'edit.undo', 'edit.redo', '-',
     'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll', '-',
+    'read.start', '-',
     '#Text', '-',
     'edit.duplicateLine', 'edit.deleteLine', 'edit.moveUp', 'edit.moveDown', '-',
     'edit.comment', '-',
@@ -412,6 +421,7 @@ const ContextMenu = (() => {
   register('rich', [
     'edit.undo', 'edit.redo', '-',
     'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll', '-',
+    'read.start', '-',
     '#Format', '-',
     'format.bold', 'format.italic', 'format.strike', 'format.code', 'format.link', 'format.image', '-',
     'format.paragraph', 'format.heading1', 'format.heading2', 'format.heading3', '-',
@@ -428,6 +438,7 @@ const ContextMenu = (() => {
     'file.save', 'file.saveAs', 'file.docx', '-',
     'file.close', 'file.reopenClosed', '-',
     'search.find', 'search.goToLine', '-',
+    'read.start', 'read.stop', '-',
     'view.zoomIn', 'view.zoomOut', 'view.zoomReset', '-',
     'view.toggleWrap', 'view.togglePreview', 'view.previewOnly', '-',
     'view.toggleTheme', '-',

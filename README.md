@@ -103,6 +103,8 @@ Images referenced relative to the document's folder render once the file has bee
 saved; remote URLs are never fetched, and anything that cannot be resolved stays
 a labelled placeholder — see [Markdown preview](#markdown-preview) below.
 
+**Read aloud** — `Ctrl+Shift+A` (or the **Read** menu, the status bar's ▶ Read button, or the editor's right-click menu) speaks the document with Microsoft Edge's neural voices. It reads the selection when there is one, otherwise from the caret to the end. Burmese and English are detected per word run, so a mixed sentence like "ဒါက Electron app ပါ" is spoken by the Burmese voice for the Burmese parts and the English voice for the English parts; markdown syntax, link URLs, images and fenced code are stripped before speaking. The sentence being read is highlighted in the source editor and scrolled into view, and the next two sentences are synthesised ahead so the pauses stay short. `Ctrl+Shift+A` again pauses/resumes, `Esc` or ✕ Stop ends the session. **Read → Read Aloud: Voices & Speed…** picks the Burmese voice (Nilar / Thiha), the English voice (US/UK, male/female) and a 0.5×–2× rate, with a bilingual test button. Synthesis happens online (Edge's read-aloud WebSocket service; no API key), so it needs an internet connection; the text itself is only sent to Microsoft's speech service while reading.
+
 **Find & Replace** — Match case, whole word and regex modes, live match count,
 amber highlighting of every match with the active one emphasized, Replace and
 Replace All, `F3` / `Shift+F3` navigation. The same bar drives both views: on
@@ -206,6 +208,15 @@ operations, go-to-line, text transforms) are greyed out in rich mode. Find &
 replace works in whichever view owns the buffer — the find bar never switches
 modes, and if it is open while you switch views it re-scans the new one.
 
+### Read aloud
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+A` | Read aloud / pause / resume (selection, else caret → end) |
+| `Esc` | Stop reading |
+
+Voices, speed and a test sample live in **Read → Read Aloud: Voices & Speed…**;
+the status bar shows ▶ Read / ⏸ Pause / ▶ Resume plus a ✕ Stop button while active.
+
 ### System
 | Shortcut | Action |
 |---|---|
@@ -250,6 +261,8 @@ src/
     menubar.js           Custom menu bar
     contextmenu.js       Right-click menus (per-region item lists)
     fontdialog.js        Editor / Document font picker (family, size, ligatures)
+    tts.js               Read aloud: markdown-aware bilingual segmentation + Edge neural TTS player
+    ttsdialog.js         Read aloud voices & speed dialog (Myanmar + English voices, rate, test)
     statusbar.js         Status bar
     markdown.js          Markdown -> DOM renderer (never builds HTML strings)
     images.js            Image resolution cache: local src -> data URI, preview enhancer
@@ -271,6 +284,7 @@ scripts/
   test-ide.js            Auto-indent, auto-pair, bracket matching, outline + Go to Symbol (npm run test:ide)
   test-preview.js        Markdown preview suite (npm run test:preview)
   test-rich.js           Rich mode suite: codec round-trip, alignment, images + insert image, editing, find/replace, PDF + .docx export/import (npm run test:rich)
+  test-read-aloud.js     Read aloud suite: segmentation, playback queue, highlight, pause/stop, voices dialog, failure path (npm run test:tts)
   shot-preview.js        Dev-only: screenshots the preview into .shots/
 ```
 
@@ -415,6 +429,27 @@ ever reaches the document, so the same markdown opens with its pictures intact
 on any machine. The renderer inserts that `src` as an image node in rich mode or
 escaped markdown in source mode; an unsaved document is refused before the
 picker opens because there is no folder to copy into.
+
+**Read aloud speaks each script with its own voice.** Windows' installed SAPI
+voices cover English only, so Burmese audio comes from Microsoft Edge's online
+read-aloud service (the same one Edge's own Read Aloud uses): a short-lived
+WebSocket per sentence, a 24 kHz MP3 returned and played from a `blob:` URL.
+The service only accepts handshakes whose `User-Agent` carries Edge's `Edg/`
+token, and a renderer cannot set headers on a WebSocket — so `main.js` pins the
+window's user agent to Edge's. The CSP allows exactly that one `wss:` origin and
+`media-src blob:`; nothing else changed. Text analysis (`tts.js`) is pure and
+separate from playback: it strips markdown (headings, emphasis, links, tables,
+fenced code), splits at Burmese `။` and Latin sentence stops, glues hard-wrapped
+lines back together, then splits each sentence into same-language word runs so
+"ဒါက Electron app ပါ" is read as Burmese → English → Burmese instead of one voice
+mangling the other language. Every chunk keeps its raw offsets, which drive the
+`hl-read` mark in the editor's existing highlight layer (painted underneath
+find matches, so search hits keep their colour) and the auto-scroll. The player
+prefetches the next two chunks while the current one plays, and stops on tab
+switch, view switch, typing or close so the highlight can never point at stale
+text. The dialog's Test button and the regression suite use the same `start()`
+path; tests swap in a generated WAV through `Tts.setSynth()` so they never touch
+the network.
 
 **Nothing privileged in the renderer.** `contextIsolation` is on and
 `nodeIntegration` is off. All filesystem work happens in the main process behind a
@@ -591,6 +626,7 @@ npm run test:keys          # Tab / Shift+Tab: insert at caret, indent/outdent li
 npm run test:ide           # auto-indent, auto-pair, bracket matching, outline + Go to Symbol
 npm run test:preview       # markdown rendering, layout modes, link routing
 npm run test:rich          # rich mode: round-trip codec, alignment, images, editing, find/replace, save, PDF + .docx payloads
+npm run test:tts           # read aloud: segmentation, playback, highlight, pause/stop, voices dialog, failure path
 ```
 
 The suites are self-contained: the browser ones start their own copy of

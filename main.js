@@ -305,6 +305,7 @@ function createWindow() {
     minHeight: 280,
     frame: false,
     show: false,
+    alwaysOnTop: true,
     backgroundColor: '#1b1d23',
     title: 'SaraText',
     autoHideMenuBar: true,
@@ -317,6 +318,15 @@ function createWindow() {
       spellcheck: true,
     },
   });
+
+  // Read Aloud synthesises speech over a WebSocket to Microsoft's Edge
+  // read-aloud service, which only accepts handshakes that identify as the
+  // Edge browser ("Edg/" in the User-Agent). A renderer cannot set headers
+  // on a WebSocket, so the window's user agent is pinned to Edge's.
+  win.webContents.setUserAgent(
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+    + 'Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+  );
 
   // We ship a custom in-app menu bar, so remove the native one entirely.
   win.setMenuBarVisibility(false);

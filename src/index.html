@@ -2,8 +2,10 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
+  <!-- Read Aloud streams MP3 audio from Microsoft's Edge speech service and
+       plays it from a blob: URL; everything else stays locked down. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';" />
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; media-src blob:; connect-src wss://speech.platform.bing.com;" />
   <title>SaraText</title>
   <link rel="stylesheet" href="styles/theme.css" />
   <link rel="stylesheet" href="styles/app.css" />
@@ -169,6 +171,9 @@
       <span class="status" id="statCount">0 chars</span>
     </div>
     <div class="statusbar__right">
+      <button class="status status--btn status--read" id="statRead" title="Read aloud (Ctrl+Shift+A)">▶ Read</button>
+      <button class="status status--btn status--stop" id="statStop" title="Stop reading (Esc)" hidden>✕ Stop</button>
+      <span class="status__div"></span>
       <button class="status status--btn" id="statWrap" title="Toggle word wrap (Alt+Z)">Wrap: off</button>
       <span class="status__div"></span>
       <button class="status status--btn" id="statEncoding" title="File encoding">UTF-8</button>
@@ -262,6 +267,45 @@
     </div>
   </div>
 
+  <!-- ======================== Read aloud dialog ======================= -->
+  <div class="overlay" id="ttsOverlay" hidden>
+    <div class="modal modal--tts" role="dialog" aria-modal="true" aria-labelledby="ttsTitle">
+      <h3 class="modal__title" id="ttsTitle">Read Aloud — Voices &amp; Speed</h3>
+      <p class="ttsNote">Reads with Microsoft Edge's neural voices. Burmese and English are
+        detected per sentence, so mixed text is spoken in the right language.
+        Needs an internet connection.</p>
+
+      <div class="ttsGrid">
+        <div class="fontField">
+          <label class="fontField__label" for="ttsMyVoice">Myanmar voice</label>
+          <select class="ttsSelect" id="ttsMyVoice"></select>
+        </div>
+        <div class="fontField">
+          <label class="fontField__label" for="ttsEnVoice">English voice</label>
+          <select class="ttsSelect" id="ttsEnVoice"></select>
+        </div>
+        <div class="fontField">
+          <label class="fontField__label" for="ttsRate">Speed</label>
+          <select class="ttsSelect" id="ttsRate"></select>
+          <span class="fontField__hint" id="ttsRateHint">1× — normal speed</span>
+        </div>
+      </div>
+
+      <div class="fontField ttsSampleField">
+        <span class="fontField__label">Sample</span>
+        <div class="ttsSample" id="ttsSample"></div>
+      </div>
+
+      <div class="modal__actions modal__actions--split">
+        <button class="modal__btn modal__btn--reset" id="ttsTest" type="button">▶ Test voice</button>
+        <div class="modal__actionsEnd">
+          <button class="modal__btn" id="ttsCancel" type="button">Cancel</button>
+          <button class="modal__btn modal__btn--primary" id="ttsApply" type="button">Apply</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ============================= Toasts ============================= -->
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
@@ -276,6 +320,8 @@
   <script src="renderer/menubar.js"></script>
   <script src="renderer/contextmenu.js"></script>
   <script src="renderer/fontdialog.js"></script>
+  <script src="renderer/tts.js"></script>
+  <script src="renderer/ttsdialog.js"></script>
   <script src="renderer/statusbar.js"></script>
   <script src="renderer/images.js"></script>
   <script src="renderer/markdown.js"></script>

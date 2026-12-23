@@ -58,6 +58,8 @@
     statSel: $('statSel'),
     statSelDiv: $('statSelDiv'),
     statCount: $('statCount'),
+    statRead: $('statRead'),
+    statStop: $('statStop'),
     statWrap: $('statWrap'),
     statEncoding: $('statEncoding'),
     statEol: $('statEol'),
@@ -90,6 +92,16 @@
     fontReset: $('fontReset'),
     fontScope: $('fontScope'),
     fontLigatureRow: $('fontLigatureRow'),
+
+    ttsOverlay: $('ttsOverlay'),
+    ttsMyVoice: $('ttsMyVoice'),
+    ttsEnVoice: $('ttsEnVoice'),
+    ttsRate: $('ttsRate'),
+    ttsRateHint: $('ttsRateHint'),
+    ttsSample: $('ttsSample'),
+    ttsTest: $('ttsTest'),
+    ttsApply: $('ttsApply'),
+    ttsCancel: $('ttsCancel'),
 
     toasts: $('toasts'),
   };
@@ -205,6 +217,8 @@
 
   /** Load a doc into the shared textarea widget. */
   function presentDoc(doc) {
+    // Whatever was being read aloud belonged to the document we are leaving.
+    Tts.stop();
     if (!doc) {
       els.editor.value = '';
       els.editor.disabled = true;
@@ -626,6 +640,7 @@
    * serializes the document once and refreshes the textarea buffer.
    */
   function applyView(mode) {
+    Tts.stop();
     const doc = Docs.active();
     const wasRich = Boolean(doc && doc.view === 'rich');
     const next = Preview.setMode(mode);
@@ -1011,6 +1026,8 @@
    * ask `currentText()` directly.
    */
   function scheduleRichSync() {
+    // Editing shifts the markdown offsets the reader is following.
+    if (Tts.isActive()) Tts.stop();
     clearTimeout(richSyncTimer);
     richSyncTimer = setTimeout(() => {
       syncActiveText();
@@ -1317,6 +1334,11 @@
         '  Ctrl+F / Ctrl+H   Find / Replace (works on the paper page too)',
         '  Tab / Shift+Tab   Nest / un-nest list, next table cell',
         '',
+        'READ ALOUD',
+        '  Ctrl+Shift+A      Read aloud / pause (selection, else caret → end)',
+        '  Esc               Stop reading',
+        '  Read menu         Voices & speed (Myanmar + English)',
+        '',
         'MOUSE',
         '  Right-click       Context menu (editor, tabs, chrome)',
         '',
@@ -1369,10 +1391,22 @@
     }
   }
 
+  /**
+   * The main process creates the window always-on-top; this honors a
+   * persisted choice to turn that off without flashing on every launch.
+   */
+  async function applyAlwaysOnTop() {
+    const want = Boolean(Store.get('alwaysOnTop'));
+    const st = await window.sara.windowState();
+    if (!st || !st.ok || Boolean(st.alwaysOnTop) === want) return;
+    const next = await window.sara.windowAction('always-on-top');
+    if (next && next.ok) Store.set('alwaysOnTop', Boolean(next.alwaysOnTop));
+  }
+
   async function cmdAlwaysOnTop() {
     const st = await window.sara.windowAction('always-on-top');
     const on = Boolean(st && st.alwaysOnTop);
-    Store.set('alwaysOnTop', on);
+    Store.patch({ alwaysOnTop: on, alwaysOnTopSet: true });
     toast(`Always on top ${on ? 'enabled' : 'disabled'}`, 'info', 1600);
     MenuBar.refresh();
   }
@@ -1401,6 +1435,61 @@
         els.titlebar.style.display = st.fullscreen ? 'none' : '';
       }
     }, 60);
+  }
+
+  /* ================================================================== *
+   * Read aloud
+   * ================================================================== */
+
+  /**
+   * What the reader should speak: the selection when there is one, else
+   * the rest of the document from the caret. In rich mode a selection is
+   * plain text (the engine's positions are not markdown offsets), so the
+   * selected text itself is spoken.
+   */
+  function readSource() {
+    if (isRichMode()) {
+      const text = Rich.getMarkdown();
+      const sel = Rich.search.getSelection();
+      if (sel && sel.text && sel.text.trim()) return { text: sel.text, from: 0, to: sel.text.length };
+      return { text, from: 0, to: text.length };
+    }
+    const text = Editor.getText();
+    const sel = Editor.getSelection();
+    if (sel.text.trim()) return { text, from: sel.start, to: sel.end };
+    return { text, from: sel.start, to: text.length };
+  }
+
+  function cmdReadAloud() {
+    const doc = Docs.active();
+    if (!doc) { toast('Open a document first', 'warn', 1600); return; }
+    // While reading the same shortcut toggles pause / resume (and cancels
+    // the brief loading state).
+    if (Tts.isActive()) { Tts.toggle(); return; }
+    const src = readSource();
+    if (!src || !src.text.trim()) { toast('Nothing to read aloud', 'warn', 1600); return; }
+    if (!Tts.start(src.text, { from: src.from, to: src.to })) {
+      toast('Nothing to read aloud', 'warn', 1600);
+    }
+  }
+
+  function cmdReadSettings() {
+    Tts.stop();
+    TtsDialog.open({
+      myVoice: Store.get('ttsMyVoice') || Tts.DEFAULTS.myVoice,
+      enVoice: Store.get('ttsEnVoice') || Tts.DEFAULTS.enVoice,
+      rate: Number(Store.get('ttsRate')) || Tts.DEFAULTS.rate,
+    });
+  }
+
+  /** Follow the spoken sentence in the source editor: highlight and scroll. */
+  function handleReadChunk(chunk) {
+    if (!chunk || isRichMode()) {
+      Editor.setReadingRange(null);
+      return;
+    }
+    Editor.setReadingRange({ start: chunk.start, end: chunk.end });
+    Editor.revealRange(chunk.start, chunk.end);
   }
 
   /* ================================================================== *
@@ -1638,6 +1727,16 @@
     C.register({ id: 'search.goToSymbol', label: 'Go to Symbol…', accel: 'ctrl+shift+g', category: 'Search',
       enabled: sourceMode, run: cmdGoToSymbol });
 
+    /* -- Read aloud ------------------------------------------------ */
+    // One shortcut does the common thing: start reading, then pause/resume.
+    // Esc (handled in bindKeyboard) or the Stop button ends the session.
+    C.register({ id: 'read.start', label: 'Read Aloud', accel: 'ctrl+shift+a', category: 'Read',
+      enabled: noDoc, checked: () => Tts.isActive(), run: cmdReadAloud });
+    C.register({ id: 'read.stop', label: 'Stop Reading', category: 'Read',
+      enabled: () => Tts.isActive(), run: () => Tts.stop() });
+    C.register({ id: 'read.voices', label: 'Read Aloud: Voices & Speed…', category: 'Read',
+      run: cmdReadSettings });
+
     /* -- View ------------------------------------------------------- */
     C.register({ id: 'view.font', label: 'Font…', accel: 'ctrl+shift+f', category: 'View',
       run: cmdFont });
@@ -1739,6 +1838,10 @@
       'view.sizeSmall', 'view.sizeMedium', 'view.sizeLarge', '-',
       'view.fullscreen', 'view.alwaysOnTop',
     ]);
+    C.menu('Read', [
+      'read.start', 'read.stop', '-',
+      'read.voices',
+    ]);
     C.menu('Tools', [
       'tabs.next', 'tabs.prev', '-',
       'file.close', 'file.closeOthers', 'tabs.closeAllTabs', '-',
@@ -1795,6 +1898,7 @@
       // handle its own keys.
       if (Palette.isOpen()) return;
       if (FontDialog.isOpen()) return;
+      if (TtsDialog.isOpen()) return;
       if (!els.modalOverlay.hidden) return;
 
       // The context menu is a real focusable menu: it consumes its own
@@ -1806,6 +1910,7 @@
       // ---- context-sensitive keys, handled before the registry ------
       if (e.key === 'Escape') {
         if (Search.isOpen()) { e.preventDefault(); Search.close(); return; }
+        if (Tts.isActive()) { e.preventDefault(); Tts.stop(); return; }
         // An open menu owns Escape itself (it needs to close and restore
         // focus), so it is deliberately not closed again here.
         return;
@@ -2031,7 +2136,9 @@
     };
 
     Editor.init(editorRefs, {
-      onChange: () => { scheduleSync(); updateStatus(); },
+      // Typing moves the text under the reader, so a spoken sentence would
+      // no longer match the document: stop rather than drift.
+      onChange: () => { if (Tts.isActive()) Tts.stop(); scheduleSync(); updateStatus(); },
       onCaret: () => updateStatus(),
     });
   }
@@ -2051,6 +2158,7 @@
 
   async function boot() {
     Store.load();
+    await applyAlwaysOnTop();
 
     // Theme + view preferences first so the first paint is already correct.
     document.documentElement.dataset.theme = Store.get('theme') || 'dark';
@@ -2063,6 +2171,8 @@
       sel: els.statSel,
       selDiv: els.statSelDiv,
       count: els.statCount,
+      read: els.statRead,
+      stop: els.statStop,
       wrap: els.statWrap,
       encoding: els.statEncoding,
       eol: els.statEol,
@@ -2112,6 +2222,37 @@
     }, {
       onCommit: commitFont,
       onClosed: () => { if (isRichMode()) Rich.focus(); else Editor.element.focus(); },
+    });
+    Tts.init({
+      getOptions: () => ({
+        myVoice: Store.get('ttsMyVoice'),
+        enVoice: Store.get('ttsEnVoice'),
+        rate: Number(Store.get('ttsRate')) || 1,
+      }),
+      onState: (info) => StatusBar.setReadState(info),
+      onChunk: (chunk) => handleReadChunk(chunk),
+      onError: (message) => toast(message, 'error', 4800),
+    });
+    TtsDialog.init({
+      overlay: els.ttsOverlay,
+      myVoice: els.ttsMyVoice,
+      enVoice: els.ttsEnVoice,
+      rate: els.ttsRate,
+      rateHint: els.ttsRateHint,
+      sample: els.ttsSample,
+      test: els.ttsTest,
+      apply: els.ttsApply,
+      cancel: els.ttsCancel,
+    }, {
+      onCommit: (opts) => {
+        Store.patch({ ttsMyVoice: opts.myVoice, ttsEnVoice: opts.enVoice, ttsRate: opts.rate });
+        toast('Read aloud settings saved', 'ok', 1600);
+      },
+      onTest: (opts) => { Tts.start(TtsDialog.SAMPLE, { options: opts }); },
+      onClosed: () => {
+        Tts.stop();
+        if (isRichMode()) Rich.focus(); else Editor.element.focus();
+      },
     });
     ContextMenu.init();
     Preview.init({

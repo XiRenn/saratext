@@ -22,7 +22,11 @@ const Store = (() => {
     restoreSession: true,
     globalHotkey: 'ctrl+alt+n',
     globalHotkeyEnabled: true,
-    alwaysOnTop: false,
+    alwaysOnTop: true,
+    /** Read Aloud: voices and speed (see renderer/tts.js for the catalogue). */
+    ttsMyVoice: 'my-MM-NilarNeural',
+    ttsEnVoice: 'en-US-AriaNeural',
+    ttsRate: 1,
     fontSize: 12.5,
     /** Editor font stack. `null` means "keep the built-in --font-mono stack". */
     fontFamily: null,
@@ -51,6 +55,11 @@ const Store = (() => {
         for (const key of NON_NULL_DEFAULTS) {
           if (stored[key] === null || stored[key] === undefined) prefs[key] = DEFAULTS[key];
         }
+        // `alwaysOnTop` is a defaulted preference, not a remembered toggle:
+        // until the user explicitly flips it (cmdAlwaysOnTop marks
+        // `alwaysOnTopSet`), follow DEFAULTS so a profile saved under an
+        // older default does not pin the old value.
+        if (stored.alwaysOnTopSet !== true) prefs.alwaysOnTop = DEFAULTS.alwaysOnTop;
       }
     } catch (err) {
       console.warn('[saratext] could not read preferences, using defaults', err);
